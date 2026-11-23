@@ -197,11 +197,12 @@ export function toCamelCaseCategory(row: any) {
   if (!row) return null;
   return {
     id: row.id,
+    userId: row.user_id ?? undefined,
     name: row.name,
     icon: row.icon,
     color: row.color,
     type: row.type,
-    isDefault: Boolean(row.is_default),
+    isDefault: Boolean(row.is_default) || !row.user_id,
   };
 }
 

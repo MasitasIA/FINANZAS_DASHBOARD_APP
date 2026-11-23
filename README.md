@@ -12,6 +12,21 @@ Aplicación móvil multi-usuario de finanzas personales desarrollada con **React
 
 ## ✨ Características Principales
 
+- **👉 Sidebar Deslizable (`AppSidebar`) y Navegación Extra**:
+  - Menú lateral accesible deslizando de izquierda a derecha o desde el botón `☰` en cabecera, con fondo sólido temático y logo de la app.
+  - **🕒 Última Actividad (`/(tabs)/activity`)**: historial completo de movimientos separado por **Mes y Año** (`< Mes Año >`), con buscador, filtros por tipo y cuenta, resumen mensual y **sección independiente para Ahorros en Metas** (separados de los gastos de consumo), además de detalle, edición y eliminación en vivo.
+  - **🏷️ Categorías Personalizadas (`/(tabs)/categories`)**: crea, edita y elimina tus propias categorías de gasto e ingreso (con nombre, color y 30 íconos disponibles), sincronizadas por usuario en Cloudflare D1 (`categories.user_id`) y disponibles en toda la app.
+  - **📊 Presupuestos (`/(tabs)/budgets`)**: pantalla dedicada para controlar límites mensuales por categoría y porcentaje global de consumo.
+  - **🎯 Metas de Ahorro (`/(tabs)/goals`)** y **⚡ Automático (`/recurring`)** accesibles directamente desde el Sidebar.
+- **🧮 Simulador Libre de Presupuestos (`/(tabs)/simulator`)**:
+  - Nueva pestaña en la barra inferior con **persistencia automática en memoria (`AsyncStorage`)** para armar y modificar tu presupuesto libremente sin depender de categorías predefinidas.
+  - Agrega, edita, activa/desactiva (`checkbox`) o elimina tantos **ingresos** y **gastos simulados** como quieras, ajusta importes con botones `-`/`+` o puntos de miles automáticos, importa opcionalmente tus fijos/cuotas reales y visualiza el balance y gráfico circular en tiempo real.
+- **🎨 Personalización Integral y Temas Sincronizados en D1 (`PersonalizationModal`)**:
+  - **Modo Claro / Oscuro + 6 Temas de Color Completos** (*Bermellón UNPO*, *Océano Azul*, *Bosque Esmeralda*, *Violeta Imperial*, *Ámbar Dorado* y *Rosa Coral*) que transforman tanto los acentos como los **fondos, cards, inputs y textos**, sincronizados por usuario en `user_settings` (`theme` y `accent_theme`) en Cloudflare D1.
+  - **Personalización de Pestañas**: elige qué pestañas fijar en la barra inferior y alterna entre etiquetas visibles o barra compacta solo iconos.
+  - **Modo Privacidad (`👁️`)**: oculta los saldos en pantalla (`ARS ••••••`) con un toque, junto con selección de moneda preferida y visibilidad de secciones del Dashboard.
+- **🔢 Formateo Automático de Miles en Inputs**:
+  - Todos los campos numéricos de la app insertan puntos separadores de miles automáticamente mientras escribes (`1000000` → `1.000.000`, coma para decimales).
 - **Dashboard Resumen**:
   - **Perfil de Usuario**: modal interactivo accesible tocando el avatar/nombre en la cabecera, mostrando fecha de registro del usuario, último acceso, cuentas totales, movimientos acumulados, metas activas, presupuestos configurados y cierre de sesión seguro con diálogo de confirmación.
   - Visualiza tu **Patrimonio Neto Total** y **Dinero Disponible** (incorporando ahorros en metas y descontando automáticamente saldos negativos en cuentas o deudas de tarjetas de crédito).
@@ -60,8 +75,8 @@ Aplicación móvil multi-usuario de finanzas personales desarrollada con **React
   - Todas las operaciones monetarias del frontend, Worker y SQLite D1 se calculan en **centavos enteros (`INTEGER`)**, erradicando por diseño imprecisiones de punto flotante de IEEE 754.
   - Algoritmo bancario de reparto de cuotas (`splitInstallments`) que asigna centavos sobrantes a las primeras cuotas garantizando coincidencia al centavo exacto.
   - Suite de pruebas unitarias automatizadas con **Jest y `jest-expo`** (`npm test`).
-- **💾 Copias de Seguridad & Resiliencia Offline**:
-  - **Banner de conexión nativo (`expo-network`)**: aviso sutil e instantáneo en la cabecera cuando el dispositivo pierde acceso a internet.
+- **💾 Copias de Seguridad & Panel Interactivo de Sin Conexión**:
+  - **Panel de Sin Conexión (`OfflineBanner`)**: al perder señal (`expo-network` / `navigator.onLine`), muestra una barra superior dentro del Safe Area y un panel informativo detallado con las funciones disponibles en modo lectura en caché, botón **"Reintentar conexión"** (con recarga automática de queries al reconectar) y opción para minimizar.
   - **Exportar Backup JSON**: volcado completo y estructurado de cuentas, transacciones, presupuestos, metas, cuotas y gastos automáticos (`expo-file-system` / `expo-sharing` en móvil y descarga directa en Web).
   - **Exportar Transacciones a CSV**: compatible con Microsoft Excel y Google Sheets con codificación UTF-8 BOM.
   - **Restaurar Backup JSON**: selector nativo de archivos (`expo-document-picker`), validación de integridad de esquema y confirmación de restauración.
@@ -90,7 +105,7 @@ Aplicación móvil multi-usuario de finanzas personales desarrollada con **React
 | **Notificaciones**          | [Expo Notifications](https://docs.expo.dev/versions/v58.0.0/sdk/notifications/) (Canales Android + Triggers locales)    |
 | **Actualizaciones OTA**     | [Expo Updates](https://docs.expo.dev/eas-update/introduction/) + EAS Workflows                                          |
 | **Archivos y Red Nativa**   | `expo-file-system`, `expo-sharing`, `expo-document-picker`, `expo-network`                                              |
-| **Pruebas Unitarias**       | [Jest](https://jestjs.io/) + [`jest-expo`](https://docs.expo.dev/develop/unit-testing/) (13 tests monetarios)            |
+| **Pruebas Unitarias**       | [Jest](https://jestjs.io/) + [`jest-expo`](https://docs.expo.dev/develop/unit-testing/) (16 tests monetarios y de formato) |
 | **Estado del Servidor**     | [TanStack Query v5](https://tanstack.com/query/latest)                                                                  |
 | **Estado del Cliente**      | [Zustand v5](https://github.com/pmndrs/zustand)                                                                         |
 | **Backend & Base de Datos** | [Cloudflare Workers](https://workers.cloudflare.com/) + [Cloudflare D1](https://developers.cloudflare.com/d1/) (SQLite) |

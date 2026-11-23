@@ -1,9 +1,13 @@
-import { colorScheme, vars } from "nativewind";
+import { colorScheme, cssInterop, vars } from "nativewind";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { Platform, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { getThemeVars } from "./palettes";
 import { useUserSettings } from "@/hooks/useRecurringExpenses";
 import { useThemeStore } from "@/store/theme.store";
+
+// Registrar SafeAreaView en NativeWind v4 para que className funcione sin anular los bordes seguros nativos
+cssInterop(SafeAreaView, { className: "style" });
 
 /**
  * Estilos globales de tema. Envuelve toda la app y:

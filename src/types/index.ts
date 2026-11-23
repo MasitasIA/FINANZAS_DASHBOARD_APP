@@ -67,11 +67,19 @@ export interface Account {
 
 export interface Category {
   id: string;
+  userId?: string;
   name: string;
   icon: IconName | string;
   color: string;
   type: TransactionType;
   isDefault: boolean;
+}
+
+export interface CreateCategoryPayload {
+  name: string;
+  icon: IconName | string;
+  color: string;
+  type: "expense" | "income";
 }
 
 // ─── Transaction ─────────────────────────────────────────────────────────────

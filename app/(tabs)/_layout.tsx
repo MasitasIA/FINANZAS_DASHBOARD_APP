@@ -11,8 +11,8 @@ export default function TabLayout() {
   const visibleTabs = useThemeStore((s) => s.visibleTabs);
   const showTabLabels = useThemeStore((s) => s.showTabLabels);
 
-  const bottomPadding = insets.bottom > 0 ? insets.bottom : 8;
-  const tabHeight = (showTabLabels ? 58 : 50) + bottomPadding;
+  const bottomPadding = Math.max(insets.bottom, 10);
+  const tabHeight = (showTabLabels ? 60 : 52) + bottomPadding;
 
   return (
     <AppSidebarWrapper>
@@ -142,6 +142,34 @@ export default function TabLayout() {
             tabBarIcon: ({ color, size }) => (
               <MaterialCommunityIcons
                 name="piggy-bank"
+                size={size}
+                color={color as string}
+              />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="categories"
+          options={{
+            title: "Categorías",
+            tabBarItemStyle: { display: "none" },
+            tabBarIcon: ({ color, size }) => (
+              <MaterialCommunityIcons
+                name="shape"
+                size={size}
+                color={color as string}
+              />
+            ),
+          }}
+        />
+        <Tabs.Screen
+          name="activity"
+          options={{
+            title: "Actividad",
+            tabBarItemStyle: { display: "none" },
+            tabBarIcon: ({ color, size }) => (
+              <MaterialCommunityIcons
+                name="history"
                 size={size}
                 color={color as string}
               />

@@ -145,6 +145,43 @@ export const mockCategoryHandlers = {
       : [...mockCategories];
     return paginate(filtered, 1, Math.max(filtered.length, 20));
   },
+
+  async create(
+    payload: import("@/types").CreateCategoryPayload,
+  ): Promise<ApiResponse<Category>> {
+    await delay(80);
+    const newCat: Category = {
+      id: `cat-u-${Date.now()}`,
+      userId: "mock-user",
+      name: payload.name,
+      icon: payload.icon,
+      color: payload.color,
+      type: payload.type,
+      isDefault: false,
+    };
+    mockCategories.unshift(newCat);
+    return ok(newCat);
+  },
+
+  async update(
+    id: string,
+    payload: Partial<import("@/types").CreateCategoryPayload>,
+  ): Promise<ApiResponse<Category>> {
+    await delay(80);
+    const idx = mockCategories.findIndex((c) => c.id === id);
+    if (idx === -1) throw new Error("Categoría no encontrada");
+    mockCategories[idx] = { ...mockCategories[idx], ...payload };
+    return ok(mockCategories[idx]);
+  },
+
+  async remove(id: string): Promise<ApiResponse<null>> {
+    await delay(80);
+    const idx = mockCategories.findIndex((c) => c.id === id && !c.isDefault);
+    if (idx !== -1) {
+      mockCategories.splice(idx, 1);
+    }
+    return ok(null);
+  },
 };
 
 // ─── Transactions ──────────────────────────────────────────────────────────────

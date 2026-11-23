@@ -4,8 +4,10 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  StyleSheet,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
@@ -57,6 +59,7 @@ export function UserProfileModal({
   totalRecurring = 0,
 }: UserProfileModalProps) {
   const { colors } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const setPersonalizationOpen = useThemeStore((s) => s.setPersonalizationOpen);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -87,16 +90,26 @@ export function UserProfileModal({
         animationType="fade"
         onRequestClose={onClose}
       >
-        <Pressable
-          onPress={onClose}
-          className="flex-1 bg-black/60 items-center justify-center px-4 py-8"
+        <View
+          style={{
+            flex: 1,
+            paddingTop: Math.max(insets.top, 20),
+            paddingBottom: Math.max(insets.bottom, 20),
+          }}
+          className="flex-1 bg-black/60 items-center justify-center px-4"
         >
           <Pressable
-            onPress={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-xl max-h-[90%]"
+            style={StyleSheet.absoluteFill}
+            onPress={onClose}
+            accessibilityLabel="Cerrar modal de perfil"
+          />
+
+          <View
+            style={{ maxHeight: "90%", flexShrink: 1 }}
+            className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-xl"
           >
             {/* Header del modal */}
-            <View className="flex-row items-center justify-between pb-2 border-b border-surface-600/40">
+            <View className="flex-row items-center justify-between pb-2 border-b border-surface-600/40 shrink-0">
               <View className="flex-row items-center gap-2">
                 <MaterialCommunityIcons
                   name="badge-account-horizontal-outline"
@@ -119,8 +132,11 @@ export function UserProfileModal({
             </View>
 
             <ScrollView
-              showsVerticalScrollIndicator={false}
-              contentContainerClassName="pt-4 gap-4 pb-2"
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={true}
+              style={{ flexGrow: 0 }}
+              contentContainerClassName="pt-4 gap-4 pb-3"
             >
               {/* Tarjeta de Identificación */}
               <View className="items-center bg-surface-900 p-4 rounded-2xl border border-surface-600/60 gap-2">
@@ -387,8 +403,8 @@ export function UserProfileModal({
                 />
               </View>
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* Modal de confirmación para cerrar sesión */}

@@ -61,16 +61,20 @@ npm run d1:init              # apply schema.sql to remote Cloudflare D1
 finanzas_dashboard/
 │
 ├── app/                          ← Expo Router file-based routes
-│   ├── _layout.tsx               ← Root layout: ThemeProvider + ThemeSync, Auth guard, OfflineBanner, OTA banner, RecurringAutoProcessor, Stack
+│   ├── _layout.tsx               ← Root layout: SafeAreaProvider, ThemeProvider + ThemeSync, Auth guard, OfflineBanner/Panel, OTA banner, RecurringAutoProcessor, Stack
 │   ├── login.tsx                 ← Firebase Login / Registration screen
 │   ├── (tabs)/
-│   │   ├── _layout.tsx           ← Tab bar (5 tabs: Inicio, Cuentas, Calendario, Metas, Reportes)
-│   │   ├── index.tsx             ← Dashboard / Home + 3-way funds distribution + Budgets + Info & Backup Modal
+│   │   ├── _layout.tsx           ← Customizable Tab bar (default 5: Inicio, Cuentas, Calendario, Simulador, Reportes) wrapped in swipeable AppSidebarWrapper
+│   │   ├── index.tsx             ← Dashboard / Home + 3-way funds distribution + Budgets + Privacy Mode + Info & Backup Modal
 │   │   ├── accounts.tsx          ← Accounts list + net worth summary + "Unirse con código"
 │   │   ├── calendar.tsx          ← Timeline agenda + interactive monthly grid of expenses/incomes/cards
-│   │   ├── goals.tsx             ← Savings goals list + "Unirse con código"
-│   │   └── reports.tsx           ← Monthly (MoM comparison & anomaly alerts), Annual & Future Projection with installments
-│   ├── accounts/[id].tsx         ← Account detail + movements/installments/statements tabs + Statement closing & payment modal
+│   │   ├── simulator.tsx         ← Free-form persistent Budget Simulator (custom incomes/expenses saved in AsyncStorage)
+│   │   ├── reports.tsx           ← Monthly (MoM comparison & anomaly alerts), Annual & Future Projection with installments
+│   │   ├── activity.tsx          ← Sidebar: Monthly Latest Activity (separated Goal Savings section vs. Regular Movements, search & filters)
+│   │   ├── budgets.tsx           ← Sidebar: Dedicated Monthly Category Budgets screen
+│   │   ├── categories.tsx        ← Sidebar: Custom Expense & Income Categories CRUD screen
+│   │   └── goals.tsx             ← Sidebar: Savings goals list + "Unirse con código"
+│   ├── accounts/[id].tsx         ← Account detail + balance adjustment + movements/installments/statements tabs + Statement closing & payment modal
 │   ├── accounts/new.tsx          ← New account modal (presentation: "modal")
 │   ├── goals/[id].tsx            ← Goal detail + progress + per-member breakdown + Share goal modal
 │   ├── goals/new.tsx             ← New goal modal (presentation: "modal")
@@ -135,14 +139,15 @@ finanzas_dashboard/
     │   ├── useInstallments.ts    ← useInstallments, useCreateInstallment, useCancelInstallment
     │   ├── useStatements.ts      ← useStatements, useCloseStatement, usePayStatement
     │   └── useBudgets.ts         ← useBudgets, useSetBudget, useDeleteBudget
-    ├── theme/                    ← Light/Dark theming (global styles)
-    │   ├── palettes.js           ← SINGLE source of truth for colors (light + dark + accountColors) → CSS vars
+    ├── theme/                    ← Light/Dark + 6 full Accent Theme palettes (global styles)
+    │   ├── palettes.js           ← SINGLE source of truth for colors (light + dark + 6 complete themes with surfaces/cards/text + accountColors) → CSS vars
     │   ├── palettes.d.ts         ← Types for palettes.js
-    │   ├── ThemeProvider.tsx     ← Injects `--color-*` vars (nativewind `vars()`), colorScheme, web <html> vars; also ThemeSync (D1 → store)
-    │   └── useAppTheme.ts        ← useAppTheme() (mode/isDark/colors hex) & useSetTheme() (optimistic + PUT /user-settings)
+    │   ├── ThemeProvider.tsx     ← cssInterop(SafeAreaView), injects `--color-*` vars (nativewind `vars()`), colorScheme, web <html> vars; also ThemeSync (D1 → store)
+    │   └── useAppTheme.ts        ← useAppTheme() (mode/accent/isDark/colors hex) & useSetTheme() (optimistic + PUT /user-settings for theme & accentTheme)
     ├── store/                    ← Zustand stores (UI-only state)
     │   ├── reports.store.ts
-    │   └── theme.store.ts        ← Active theme mode + AsyncStorage cache (avoids flash on startup)
+    │   ├── simulator.store.ts    ← Persistent free-form Budget Simulator state (AsyncStorage)
+    │   └── theme.store.ts        ← Active theme mode, accent palette, visible tabs, privacy mode, dashboard sections & sidebar state (AsyncStorage)
     ├── components/
     │   ├── ui/                   ← Design system primitives
     │   │   ├── Typography.tsx    ← variant prop: h1/h2/h3/body/caption/label
@@ -152,19 +157,21 @@ finanzas_dashboard/
     │   │   ├── IconPicker.tsx    ← Typed MaterialCommunityIcons selector
     │   │   ├── PieChart.tsx      ← Interactive SVG donut/pie chart
     │   │   ├── ThemeToggle.tsx   ← Dark-mode switch (variant: row | icon)
-    │   │   ├── OfflineBanner.tsx ← Non-intrusive native connectivity status banner
+    │   │   ├── OfflineBanner.tsx ← Safe-area offline bar + interactive Offline Panel modal with reconnect/retry
     │   │   ├── ConfirmModal.tsx  ← Unified cross-platform confirmation modal (replaces alert/confirm)
     │   │   └── index.ts          ← Barrel export
+    │   ├── navigation/AppSidebar.tsx ← Left-to-right swipeable Sidebar drawer with extra navigation (Activity, Budgets, Goals, Categories, Recurring)
     │   ├── accounts/AccountCard.tsx
     │   ├── goals/GoalCard.tsx
     │   ├── shared/ShareModals.tsx ← JoinWithCodeModal & ShareResourceModal (UNPO-XXXX invites)
+    │   ├── user/PersonalizationModal.tsx ← Themes, bottom tabs, privacy mode, currency & dashboard modules customization modal
     │   ├── user/UserProfileModal.tsx ← Modal de perfil de usuario con estadísticas de cuenta y fecha de registro
     │   └── recurring/RecurringAutoProcessor.tsx ← Background/foreground processor + variable price prompt modal
     └── utils/
-        ├── formatters.ts         ← formatCurrency, formatDate, formatRelativeDate, parseSafeDate
+        ├── formatters.ts         ← formatCurrency, formatDate, formatRelativeDate, parseSafeDate, formatMoneyInput, parseMoneyInput, numberToMoneyInput
         ├── money.ts              ← Exact integer cents arithmetic (toCents, fromCents, splitInstallments, calculateInterest)
         └── __tests__/
-            └── money.test.ts     ← Jest financial precision unit test suite (13 passing tests)
+            └── money.test.ts     ← Jest financial precision & money formatting unit test suite (16 passing tests)
 ```
 
 ---
@@ -251,14 +258,14 @@ Full schema is in [`schema.sql`](./schema.sql). Summary:
 | Table | Key columns |
 | --- | --- |
 | `accounts` | `id, user_id, name, type, currency, balance, balance_cents, color, icon, credit_limit, credit_limit_cents, closing_day, due_day` |
-| `categories` | `id, name, icon, color, type (income\|expense\|transfer), is_default` |
+| `categories` | `id, user_id (NULL for defaults), name, icon, color, type (income\|expense\|transfer), is_default` |
 | `transactions` | `id, user_id, author_name, account_id, category_id, type, amount, amount_cents, installment_id, installment_number, installments_total, currency, description, note, date, to_account_id, goal_id` |
 | `savings_goals` | `id, user_id, name, target_amount, target_amount_cents, current_amount, current_amount_cents, currency, deadline, icon, color, status` |
 | `recurring_expenses` | `id, user_id, type (expense\|income), account_id, category_id, name, amount, amount_cents, currency, due_date, due_day, frequency, is_variable, icon, color, is_active, last_paid_date` |
 | `credit_card_installments` | `id, user_id, account_id, transaction_id, description, total_amount_cents, cash_price_cents, installments_count, installment_amount_cents, first_due_date, status, created_at` |
 | `credit_card_statements` | `id, user_id, account_id, period_start, closing_date, due_date, previous_balance_cents, charges_cents, installments_cents, interest_cents, total_due_cents, minimum_due_cents, paid_amount_cents, status, created_at` |
 | `budgets` | `id, user_id, category_id, currency, amount_cents, created_at, updated_at` |
-| `user_settings` | `user_id (PK), reminder_time, theme (light\|dark, default light), updated_at` |
+| `user_settings` | `user_id (PK), reminder_time, theme (light\|dark, default light), accent_theme (crimson\|ocean\|emerald\|violet\|amber\|rose, default crimson), updated_at` |
 | `shared_members` | `id, resource_type (account\|goal), resource_id, owner_id, user_id, display_name, role (owner\|editor)` |
 | `share_invites` | `code (PK, UNPO-XXXX), resource_type (account\|goal), resource_id, owner_id, owner_name, expires_at` |
 
@@ -300,9 +307,11 @@ Values below are the **light** theme; the **dark** equivalents live in [`src/the
 | `text-text-secondary` | `#68615e` | Secondary text (warm stone gray) |
 | `text-text-muted` | `#9c928d` | Placeholder, disabled |
 
-### Theming (Light / Dark mode, per user)
+### Theming & Personalization (Light / Dark + 6 Color Palettes, per user)
 
-- The user's choice lives in **`user_settings.theme`** (`"light"` default | `"dark"`), read/written through `GET/PUT /user-settings` (`reminderTime` and `theme` are both optional on PUT; at least one is required). The Worker adds the column automatically (`ALTER TABLE ... ADD COLUMN theme` inside `ensureSharedSchema`).
+- The user's theme choices live in **`user_settings.theme`** (`"light"` default | `"dark"`) and **`user_settings.accent_theme`** (`"crimson"` default | `"ocean"` | `"emerald"` | `"violet"` | `"amber"` | `"rose"`), read/written through `GET/PUT /user-settings`. The Worker adds both columns automatically inside `ensureSharedSchema`.
+- Each color palette transforms not only `primary`, but also `surface` (backgrounds, cards, inputs, borders) and `text` tones cohesively in both Light and Dark modes (`src/theme/palettes.js`).
+- Additional local personalization (visible bottom tabs, compact icon-only tab bar, privacy mode `$ ••••••`, default currency, and visible Dashboard sections) is managed via `useThemeStore` (`AsyncStorage`) and `PersonalizationModal.tsx`.
 - **Colors are never hard-coded per theme in screens.** `src/theme/palettes.js` defines `lightColors` / `darkColors`; `tailwind.config.js` maps `primary / success / danger / warning / surface / text-*` to CSS variables (`rgb(var(--color-surface-900) / <alpha-value>)`), so `bg-surface-900`, `text-text-primary`, `bg-primary-600/15`… switch automatically. **Do not** use `dark:` variants for these tokens. To add or tweak a color, edit `palettes.js` only (both themes).
 - For **JS color values** (icon `color`, `ActivityIndicator`, `headerStyle`, SVG fills, `Switch`) use `const { colors, isDark } = useAppTheme();` — **never** `import { colors } from "tailwind.config"` in components (that is always the light palette). `accountColors` / brand accents are theme-independent and may still be imported.
 - Dark tokens flip the tints (`*-50/100/200/300`) and text shades (`primary-700/800/900`, `success-600`, `danger-600`…) for contrast; avoid `active:bg-*-700` pressed states (use `active:opacity-80`).

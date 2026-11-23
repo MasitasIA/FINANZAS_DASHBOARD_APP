@@ -122,8 +122,9 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       // Columna ya existe
     }
 
-    // Columnas de precisión en centavos enteros (INTEGER)
+    // Columnas de precisión en centavos enteros (INTEGER) y categorías por usuario
     const alterStatements = [
+      "ALTER TABLE categories ADD COLUMN user_id TEXT",
       "ALTER TABLE accounts ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE accounts ADD COLUMN credit_limit_cents INTEGER",
       "ALTER TABLE transactions ADD COLUMN amount_cents INTEGER NOT NULL DEFAULT 0",

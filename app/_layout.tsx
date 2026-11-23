@@ -13,6 +13,7 @@ import {
 } from "@expo-google-fonts/inter";
 import { NavigationBar } from "expo-navigation-bar";
 import { Stack, router, useSegments } from "expo-router";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import * as Updates from "expo-updates";
@@ -121,45 +122,36 @@ export default function RootLayout() {
   useEffect(() => {
     if (Platform.OS !== "android") return;
 
-    NavigationBar.setHidden(true);
+    // Respetar la barra de navegación del sistema (Safe Area inferior) sin ocultarla
+    NavigationBar.setHidden(false);
     NavigationBar.setStyle(isDark ? "light" : "dark");
-
-    const appStateSub = AppState.addEventListener(
-      "change",
-      (state: AppStateStatus) => {
-        if (state === "active") {
-          NavigationBar.setHidden(true);
-        }
-      },
-    );
-
-    return () => {
-      appStateSub.remove();
-    };
   }, [isDark]);
 
   if (!loaded || !authReady || !themeHydrated) {
     return (
-      <ThemeProvider>
-        <View className="flex-1 bg-surface-900 items-center justify-center">
-          <ActivityIndicator size="large" color={colors.primary[500]} />
-        </View>
-      </ThemeProvider>
+      <SafeAreaProvider>
+        <ThemeProvider>
+          <View className="flex-1 bg-surface-900 items-center justify-center">
+            <ActivityIndicator size="large" color={colors.primary[500]} />
+          </View>
+        </ThemeProvider>
+      </SafeAreaProvider>
     );
   }
 
   return (
-    <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <ThemeSync
-          enabled={USE_MOCK || !isFirebaseConfigured || Boolean(user)}
-        />
-        <StatusBar style={isDark ? "light" : "dark"} />
-        <NavigationBar hidden style={isDark ? "light" : "dark"} />
-        <OfflineBanner />
-        <RecurringAutoProcessor
-          enabled={USE_MOCK || !isFirebaseConfigured || Boolean(user)}
-        />
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClient}>
+          <ThemeSync
+            enabled={USE_MOCK || !isFirebaseConfigured || Boolean(user)}
+          />
+          <StatusBar style={isDark ? "light" : "dark"} />
+          <NavigationBar style={isDark ? "light" : "dark"} />
+          <OfflineBanner />
+          <RecurringAutoProcessor
+            enabled={USE_MOCK || !isFirebaseConfigured || Boolean(user)}
+          />
         {updateReady && (
           <View className="bg-primary-600 px-4 pt-10 pb-2.5 flex-row items-center justify-between">
             <View className="flex-row items-center gap-2 flex-1 mr-2">
@@ -257,7 +249,8 @@ export default function RootLayout() {
             }}
           />
         </Stack>
-      </QueryClientProvider>
-    </ThemeProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }

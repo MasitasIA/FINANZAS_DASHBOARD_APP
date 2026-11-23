@@ -23,15 +23,19 @@ CREATE TABLE IF NOT EXISTS accounts (
 
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
 
--- ── Categorías ───────────────────────────────────────────────────────────────
+-- ── Categorías (sistema + personalizadas por usuario) ────────────────────────
+-- Para bases existentes: ALTER TABLE categories ADD COLUMN user_id TEXT;
 CREATE TABLE IF NOT EXISTS categories (
   id          TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  user_id     TEXT,
   name        TEXT    NOT NULL,
   icon        TEXT    NOT NULL DEFAULT 'tag',
   color       TEXT    NOT NULL DEFAULT '#e23d28',
   type        TEXT    NOT NULL CHECK (type IN ('income','expense','transfer')),
   is_default  INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_categories_user ON categories(user_id, type);
 
 -- ── Categorías por defecto ───────────────────────────────────────────────────
 INSERT OR IGNORE INTO categories (id, name, icon, color, type, is_default) VALUES

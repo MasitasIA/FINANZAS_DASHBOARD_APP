@@ -1,5 +1,13 @@
 import React, { useState } from "react";
-import { Modal, Pressable, ScrollView, Switch, View } from "react-native";
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   accentPalettes,
@@ -166,6 +174,7 @@ export function PersonalizationModal({
 }: PersonalizationModalProps) {
   const { colors, isDark, accent } = useAppTheme();
   const { setTheme, setAccentTheme } = useSetTheme();
+  const insets = useSafeAreaInsets();
   const [activeSection, setActiveSection] = useState<
     "themes" | "tabs" | "extras"
   >("themes");
@@ -189,16 +198,27 @@ export function PersonalizationModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <Pressable
-        onPress={onClose}
-        className="flex-1 bg-black/60 items-center justify-center px-4 py-6"
+      <View
+        style={{
+          flex: 1,
+          paddingTop: Math.max(insets.top, 20),
+          paddingBottom: Math.max(insets.bottom, 20),
+        }}
+        className="flex-1 bg-black/60 items-center justify-center px-4"
       >
+        {/* Backdrop hermano (no envuelve al ScrollView para no bloquear el gesto táctil en móvil) */}
         <Pressable
-          onPress={(e) => e.stopPropagation()}
-          className="w-full max-w-md bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-xl max-h-[92%]"
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityLabel="Cerrar modal"
+        />
+
+        <View
+          style={{ maxHeight: "90%", flexShrink: 1 }}
+          className="w-full max-w-md bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-xl"
         >
           {/* Header */}
-          <View className="flex-row items-center justify-between pb-3 border-b border-surface-600/40">
+          <View className="flex-row items-center justify-between pb-3 border-b border-surface-600/40 shrink-0">
             <View className="flex-row items-center gap-2.5">
               <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
                 <MaterialCommunityIcons
@@ -228,7 +248,7 @@ export function PersonalizationModal({
           </View>
 
           {/* Selector de pestañas internas */}
-          <View className="flex-row bg-surface-900 p-1 rounded-2xl border border-surface-600/60 mt-3">
+          <View className="flex-row bg-surface-900 p-1 rounded-2xl border border-surface-600/60 mt-3 shrink-0">
             {[
               {
                 id: "themes" as const,
@@ -276,8 +296,11 @@ export function PersonalizationModal({
           </View>
 
           <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerClassName="pt-4 pb-2 gap-4"
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={true}
+            style={{ flexGrow: 0 }}
+            contentContainerClassName="pt-4 pb-4 gap-4"
           >
             {activeSection === "themes" && (
               <>
@@ -530,9 +553,10 @@ export function PersonalizationModal({
                   {TAB_CONFIG_ITEMS.map((item) => {
                     const isVisible = visibleTabs[item.id];
                     return (
-                      <View
+                      <Pressable
                         key={item.id}
-                        className="bg-surface-900 p-3 rounded-2xl border border-surface-600/60 flex-row items-center justify-between"
+                        onPress={() => toggleTabVisibility(item.id)}
+                        className="bg-surface-900 p-3 rounded-2xl border border-surface-600/60 flex-row items-center justify-between active:opacity-80"
                       >
                         <View className="flex-row items-center gap-3 flex-1 mr-2">
                           <View className="w-8 h-8 rounded-xl bg-primary-600/15 items-center justify-center">
@@ -573,7 +597,7 @@ export function PersonalizationModal({
                           }}
                           thumbColor={colors.white}
                         />
-                      </View>
+                      </Pressable>
                     );
                   })}
                 </View>
@@ -716,8 +740,8 @@ export function PersonalizationModal({
               </>
             )}
           </ScrollView>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }

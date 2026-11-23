@@ -33,6 +33,14 @@ interface SidebarItem {
 
 const EXTRA_NAV_ITEMS: SidebarItem[] = [
   {
+    id: "activity",
+    label: "Última Actividad",
+    subtitle: "Historial completo de movimientos",
+    icon: "history",
+    route: "/activity",
+    badge: "Nuevo",
+  },
+  {
     id: "budgets",
     label: "Presupuestos",
     subtitle: "Límites mensuales por categoría",
@@ -45,6 +53,13 @@ const EXTRA_NAV_ITEMS: SidebarItem[] = [
     subtitle: "Fondos reservados y objetivos",
     icon: "piggy-bank-outline",
     route: "/goals",
+  },
+  {
+    id: "categories",
+    label: "Categorías",
+    subtitle: "Crea tus rubros de gasto e ingreso",
+    icon: "shape-outline",
+    route: "/categories",
   },
   {
     id: "recurring",
