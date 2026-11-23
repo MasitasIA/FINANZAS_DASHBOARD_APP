@@ -25,10 +25,16 @@ import { useTransactions } from "@/hooks/useTransactions";
 import { useBudgets, useSetBudget, useDeleteBudget } from "@/hooks/useBudgets";
 import { useCategories } from "@/hooks/useCategories";
 import { auth } from "@/lib/firebase";
-import { formatCurrency } from "@/utils/formatters";
+import {
+  formatCurrency,
+  formatMoneyInput,
+  numberToMoneyInput,
+  parseMoneyInput,
+} from "@/utils/formatters";
 import type { Currency } from "@/types";
 import appConfig from "../../app.json";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { useThemeStore } from "@/store/theme.store";
 
 function parseTime(dateStr?: string | null): number {
   if (!dateStr) return 0;
@@ -57,8 +63,17 @@ function formatBytes(bytes: number): string {
 
 export default function DashboardScreen() {
   const { colors } = useAppTheme();
+  const toggleSidebar = useThemeStore((s) => s.toggleSidebar);
+  const setPersonalizationOpen = useThemeStore((s) => s.setPersonalizationOpen);
+  const privacyMode = useThemeStore((s) => s.privacyMode);
+  const togglePrivacyMode = useThemeStore((s) => s.togglePrivacyMode);
+  const dashboardSections = useThemeStore((s) => s.dashboardSections);
+
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
+
+  const formatAmount = (amount: number, curr: Currency = "ARS") =>
+    privacyMode ? `${curr} ••••••` : formatCurrency(amount, curr);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const { data: accountsData, isLoading: loadingAccounts } = useAccounts();
@@ -292,13 +307,13 @@ export default function DashboardScreen() {
   const handleOpenSetBudget = (catId?: string, currentAmount?: number) => {
     const defaultCat = catId || expenseCategories[0]?.id || "";
     setBudgetCatId(defaultCat);
-    setBudgetAmountStr(currentAmount ? String(currentAmount) : "");
+    setBudgetAmountStr(currentAmount ? numberToMoneyInput(currentAmount) : "");
     setShowBudgetModal(true);
   };
 
   const handleSaveBudget = () => {
     if (!budgetCatId) return;
-    const parsed = parseFloat(budgetAmountStr.replace(",", "."));
+    const parsed = parseMoneyInput(budgetAmountStr);
     if (isNaN(parsed) || parsed <= 0) return;
 
     setBudgetMutation.mutate(
@@ -322,78 +337,125 @@ export default function DashboardScreen() {
       >
         {/* ── Header: Multi-Moneda ───────────────────────────── */}
         <View className="pt-6 pb-6">
-          {auth.currentUser && (
-            <View className="flex-row items-center justify-between mb-4 bg-surface-800 border border-surface-600/60 px-3.5 py-2 rounded-2xl">
+          <View className="flex-row items-center justify-between mb-4 bg-surface-800 border border-surface-600/60 px-2.5 py-2 rounded-2xl">
+            <View className="flex-row items-center gap-2 flex-1 mr-2">
               <Pressable
-                onPress={() => setShowProfileModal(true)}
-                className="flex-row items-center gap-2 flex-1 mr-2 active:opacity-70 py-0.5"
-                accessibilityLabel="Ver perfil de usuario"
+                onPress={toggleSidebar}
+                accessibilityLabel="Abrir menú lateral"
+                className="w-8 h-8 rounded-xl bg-primary-600/15 items-center justify-center active:opacity-80"
               >
-                {auth.currentUser.photoURL ? (
-                  <Image
-                    source={{ uri: auth.currentUser.photoURL }}
-                    className="w-6 h-6 rounded-full"
-                  />
-                ) : (
-                  <MaterialCommunityIcons
-                    name="account-circle-outline"
-                    size={22}
-                    color={colors.primary[600]}
-                  />
-                )}
-                <Typography
-                  variant="caption"
-                  numberOfLines={1}
-                  className="font-medium text-text-primary flex-1"
-                >
-                  {auth.currentUser.displayName || auth.currentUser.email}
-                </Typography>
                 <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={16}
-                  color={colors.text.muted}
+                  name="menu"
+                  size={18}
+                  color={colors.primary[600]}
                 />
               </Pressable>
-              <View className="flex-row items-center gap-1.5">
-                <ThemeToggle variant="icon" />
+
+              {auth.currentUser ? (
                 <Pressable
-                  onPress={() => setShowInfoModal(true)}
-                  accessibilityLabel="Información de la app"
-                  className="w-7 h-7 rounded-xl bg-surface-700 items-center justify-center active:bg-surface-600"
+                  onPress={() => setShowProfileModal(true)}
+                  className="flex-row items-center gap-2 flex-1 active:opacity-70 py-0.5"
+                  accessibilityLabel="Ver perfil de usuario"
                 >
+                  {auth.currentUser.photoURL ? (
+                    <Image
+                      source={{ uri: auth.currentUser.photoURL }}
+                      className="w-6 h-6 rounded-full"
+                    />
+                  ) : (
+                    <MaterialCommunityIcons
+                      name="account-circle-outline"
+                      size={20}
+                      color={colors.primary[600]}
+                    />
+                  )}
+                  <Typography
+                    variant="caption"
+                    numberOfLines={1}
+                    className="font-medium text-text-primary flex-1"
+                  >
+                    {auth.currentUser.displayName || auth.currentUser.email}
+                  </Typography>
                   <MaterialCommunityIcons
-                    name="information-outline"
-                    size={15}
-                    color={colors.text.secondary}
+                    name="chevron-right"
+                    size={16}
+                    color={colors.text.muted}
                   />
                 </Pressable>
+              ) : (
+                <Pressable
+                  onPress={toggleSidebar}
+                  className="flex-row items-center gap-1.5 flex-1 py-0.5"
+                >
+                  <Typography
+                    variant="caption"
+                    className="font-semibold text-text-primary"
+                  >
+                    Menú y Navegación
+                  </Typography>
+                </Pressable>
+              )}
+            </View>
+
+            <View className="flex-row items-center gap-1.5">
+              <Pressable
+                onPress={() => setPersonalizationOpen(true)}
+                accessibilityLabel="Personalizar temas y pestañas"
+                className="w-7 h-7 rounded-xl bg-primary-600/15 items-center justify-center active:opacity-80"
+              >
+                <MaterialCommunityIcons
+                  name="palette-swatch-outline"
+                  size={15}
+                  color={colors.primary[600]}
+                />
+              </Pressable>
+              <ThemeToggle variant="icon" />
+              <Pressable
+                onPress={() => setShowInfoModal(true)}
+                accessibilityLabel="Información de la app"
+                className="w-7 h-7 rounded-xl bg-surface-700 items-center justify-center active:bg-surface-600"
+              >
+                <MaterialCommunityIcons
+                  name="information-outline"
+                  size={15}
+                  color={colors.text.secondary}
+                />
+              </Pressable>
+              {auth.currentUser && (
                 <Pressable
                   onPress={() => signOut(auth)}
-                  className="flex-row items-center gap-1 px-2.5 py-1 rounded-xl bg-surface-700 active:bg-surface-600"
+                  className="flex-row items-center gap-1 px-2 py-1 rounded-xl bg-surface-700 active:bg-surface-600"
                 >
                   <MaterialCommunityIcons
                     name="logout"
                     size={14}
                     color={colors.text.secondary}
                   />
-                  <Typography
-                    variant="caption"
-                    className="font-semibold text-text-secondary"
-                  >
-                    Salir
-                  </Typography>
                 </Pressable>
-              </View>
+              )}
             </View>
-          )}
+          </View>
 
           <View className="flex-row items-center justify-between mb-3">
-            <Typography
-              variant="caption"
-              className="font-semibold uppercase tracking-wider text-text-secondary"
-            >
-              Balance total (Patrimonio)
-            </Typography>
+            <View className="flex-row items-center gap-2">
+              <Typography
+                variant="caption"
+                className="font-semibold uppercase tracking-wider text-text-secondary"
+              >
+                Balance total (Patrimonio)
+              </Typography>
+              <Pressable
+                onPress={togglePrivacyMode}
+                accessibilityLabel="Alternar modo privacidad"
+                className="w-7 h-7 rounded-lg bg-surface-800 border border-surface-600/60 items-center justify-center active:opacity-80"
+              >
+                <MaterialCommunityIcons
+                  name={privacyMode ? "eye-off-outline" : "eye-outline"}
+                  size={15}
+                  color={colors.text.secondary}
+                />
+              </Pressable>
+            </View>
             <Pressable
               onPress={() => router.push("/transaction/new")}
               accessibilityLabel="Agregar gasto o ingreso"
@@ -418,7 +480,7 @@ export default function DashboardScreen() {
                     : "text-danger-500"
                 }`}
               >
-                {formatCurrency(
+                {formatAmount(
                   balancesByCurrency[displayCurrencies[0]] ?? 0,
                   displayCurrencies[0],
                 )}
@@ -426,11 +488,11 @@ export default function DashboardScreen() {
               <Typography variant="caption" muted className="mt-1">
                 {goalsByCurrency[displayCurrencies[0]] > 0 &&
                 debtByCurrency[displayCurrencies[0]] > 0
-                  ? `+${formatCurrency(goalsByCurrency[displayCurrencies[0]], displayCurrencies[0])} en metas • -${formatCurrency(debtByCurrency[displayCurrencies[0]], displayCurrencies[0])} en saldos negativos/deuda`
+                  ? `+${formatAmount(goalsByCurrency[displayCurrencies[0]], displayCurrencies[0])} en metas • -${formatAmount(debtByCurrency[displayCurrencies[0]], displayCurrencies[0])} en saldos negativos/deuda`
                   : goalsByCurrency[displayCurrencies[0]] > 0
-                    ? `Incluye ${formatCurrency(goalsByCurrency[displayCurrencies[0]], displayCurrencies[0])} en metas de ahorro`
+                    ? `Incluye ${formatAmount(goalsByCurrency[displayCurrencies[0]], displayCurrencies[0])} en metas de ahorro`
                     : debtByCurrency[displayCurrencies[0]] > 0
-                      ? `Resta -${formatCurrency(debtByCurrency[displayCurrencies[0]], displayCurrencies[0])} de saldos negativos/deuda`
+                      ? `Resta -${formatAmount(debtByCurrency[displayCurrencies[0]], displayCurrencies[0])} de saldos negativos/deuda`
                       : `Moneda: ${displayCurrencies[0]}`}
               </Typography>
             </View>
@@ -470,7 +532,7 @@ export default function DashboardScreen() {
                         bal >= 0 ? "text-text-primary" : "text-danger-500"
                       }`}
                     >
-                      {formatCurrency(bal, curr)}
+                      {formatAmount(bal, curr)}
                     </Typography>
                     {(saved > 0 || debt > 0) && (
                       <Typography
@@ -479,10 +541,10 @@ export default function DashboardScreen() {
                         className="text-[10px] mt-0.5"
                       >
                         {saved > 0
-                          ? `+${formatCurrency(saved, curr)} metas`
+                          ? `+${formatAmount(saved, curr)} metas`
                           : ""}
                         {saved > 0 && debt > 0 ? " • " : ""}
-                        {debt > 0 ? `-${formatCurrency(debt, curr)} deuda` : ""}
+                        {debt > 0 ? `-${formatAmount(debt, curr)} deuda` : ""}
                       </Typography>
                     )}
                   </View>
@@ -493,6 +555,7 @@ export default function DashboardScreen() {
         </View>
 
         {/* ── Clasificación de Fondos: Disponible, Reservado, Comprometido ── */}
+        {dashboardSections.fundsDistribution && (
         <View className="mb-6">
           <View className="flex-row items-center justify-between mb-2">
             <Typography
@@ -531,7 +594,7 @@ export default function DashboardScreen() {
                 adjustsFontSizeToFit
                 className="font-bold text-lg text-success-500 text-right shrink-0"
               >
-                {formatCurrency(
+                {formatAmount(
                   fundsClassification.available,
                   fundsClassification.currency,
                 )}
@@ -566,7 +629,7 @@ export default function DashboardScreen() {
                 adjustsFontSizeToFit
                 className="font-bold text-lg text-primary-600 text-right shrink-0"
               >
-                {formatCurrency(
+                {formatAmount(
                   fundsClassification.reserved,
                   fundsClassification.currency,
                 )}
@@ -601,7 +664,7 @@ export default function DashboardScreen() {
                 adjustsFontSizeToFit
                 className="font-bold text-lg text-warning-500 text-right shrink-0"
               >
-                {formatCurrency(
+                {formatAmount(
                   fundsClassification.committed,
                   fundsClassification.currency,
                 )}
@@ -609,8 +672,10 @@ export default function DashboardScreen() {
             </View>
           </Card>
         </View>
+        )}
 
         {/* ── Presupuestos Mensuales por Categoría ───────────── */}
+        {dashboardSections.budgets && (
         <View className="mb-6 gap-3">
           <View className="flex-row items-center justify-between mb-1">
             <View className="flex-row items-center gap-2">
@@ -754,15 +819,17 @@ export default function DashboardScreen() {
             })
           )}
         </View>
+        )}
 
         {/* ── Cuentas ────────────────────────────────────────── */}
+        {dashboardSections.accounts && (
         <View className="mb-6 gap-3">
           <View className="flex-row items-center justify-between mb-1">
             <Typography variant="h2">Cuentas</Typography>
             <Typography
               variant="caption"
               className="text-primary-600 font-semibold"
-              onPress={() => router.push("/(tabs)/accounts")}
+              onPress={() => router.navigate("/accounts" as any)}
             >
               Ver todas
             </Typography>
@@ -786,15 +853,17 @@ export default function DashboardScreen() {
               ))
           )}
         </View>
+        )}
 
         {/* ── Metas ──────────────────────────────────────────── */}
+        {dashboardSections.goals && (
         <View className="gap-3">
           <View className="flex-row items-center justify-between mb-1">
             <Typography variant="h2">Metas activas</Typography>
             <Typography
               variant="caption"
               className="text-primary-600 font-semibold"
-              onPress={() => router.push("/(tabs)/goals")}
+              onPress={() => router.navigate("/goals" as any)}
             >
               Ver todas
             </Typography>
@@ -818,8 +887,10 @@ export default function DashboardScreen() {
               ))
           )}
         </View>
+        )}
 
         {/* ── Gastos e Ingresos Automáticos ──────────────────── */}
+        {dashboardSections.recurring && (
         <View className="mt-6 gap-3">
           <View className="flex-row items-center justify-between mb-1">
             <View className="flex-row items-center gap-2">
@@ -951,6 +1022,7 @@ export default function DashboardScreen() {
             </>
           )}
         </View>
+        )}
 
         {/* ── Pie sutil: Información de la app ───────────────── */}
         <Pressable
@@ -1238,7 +1310,9 @@ export default function DashboardScreen() {
                           (b) => b.categoryId === cat.id,
                         );
                         if (existing) {
-                          setBudgetAmountStr(String(existing.amount));
+                          setBudgetAmountStr(
+                            numberToMoneyInput(existing.amount),
+                          );
                         }
                       }}
                       className={`flex-row items-center px-3 py-2 rounded-2xl gap-2 border ${
@@ -1277,7 +1351,9 @@ export default function DashboardScreen() {
               </Typography>
               <TextInput
                 value={budgetAmountStr}
-                onChangeText={setBudgetAmountStr}
+                onChangeText={(txt) =>
+                  setBudgetAmountStr(formatMoneyInput(txt))
+                }
                 placeholder="0,00"
                 placeholderTextColor={colors.text.muted}
                 keyboardType="decimal-pad"
@@ -1299,8 +1375,8 @@ export default function DashboardScreen() {
                 disabled={
                   !budgetCatId ||
                   !budgetAmountStr ||
-                  isNaN(parseFloat(budgetAmountStr.replace(",", "."))) ||
-                  parseFloat(budgetAmountStr.replace(",", ".")) <= 0
+                  isNaN(parseMoneyInput(budgetAmountStr)) ||
+                  parseMoneyInput(budgetAmountStr) <= 0
                 }
               />
 

@@ -10,6 +10,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { useThemeStore } from "@/store/theme.store";
 import { Button, ConfirmModal, ThemeToggle, Typography } from "@/components/ui";
 
 interface UserProfileModalProps {
@@ -56,6 +57,7 @@ export function UserProfileModal({
   totalRecurring = 0,
 }: UserProfileModalProps) {
   const { colors } = useAppTheme();
+  const setPersonalizationOpen = useThemeStore((s) => s.setPersonalizationOpen);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const currentUser = auth.currentUser;
@@ -348,9 +350,32 @@ export function UserProfileModal({
                   variant="caption"
                   className="font-semibold uppercase tracking-wider text-text-secondary px-1"
                 >
-                  Preferencia visual
+                  Preferencia visual y Personalización
                 </Typography>
                 <ThemeToggle />
+                <Pressable
+                  onPress={() => {
+                    onClose();
+                    setPersonalizationOpen(true);
+                  }}
+                  className="flex-row items-center justify-between bg-surface-900 p-3.5 rounded-2xl border border-surface-600/60 active:opacity-80"
+                >
+                  <View className="flex-row items-center gap-2.5">
+                    <MaterialCommunityIcons
+                      name="palette-swatch-outline"
+                      size={18}
+                      color={colors.primary[600]}
+                    />
+                    <Typography className="text-sm font-semibold text-text-primary">
+                      Personalizar Temas, Pestañas e Inicio
+                    </Typography>
+                  </View>
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={18}
+                    color={colors.text.muted}
+                  />
+                </Pressable>
               </View>
 
               {/* Botón de Cerrar Sesión */}

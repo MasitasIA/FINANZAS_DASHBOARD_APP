@@ -40,7 +40,10 @@ import {
 import {
   formatCurrency,
   formatDate,
+  formatMoneyInput,
   formatRelativeDate,
+  numberToMoneyInput,
+  parseMoneyInput,
 } from "@/utils/formatters";
 import type { Transaction, CreditCardStatement } from "@/types";
 import { useAppTheme } from "@/theme/useAppTheme";
@@ -130,7 +133,7 @@ export default function AccountDetailScreen() {
   const handleOpenPayStatement = (stmt: CreditCardStatement) => {
     setStatementToPay(stmt);
     const remaining = Math.max(0, stmt.totalDue - stmt.paidAmount);
-    setStatementPayAmount(remaining > 0 ? String(remaining) : "");
+    setStatementPayAmount(remaining > 0 ? numberToMoneyInput(remaining) : "");
     const firstDebit = (allAccountsData?.data ?? []).find(
       (a) => a.type !== "credit" && a.currency === account?.currency,
     );
@@ -139,7 +142,7 @@ export default function AccountDetailScreen() {
 
   const handleConfirmPayStatement = () => {
     if (!statementToPay || !statementPayFromId) return;
-    const parsed = parseFloat(statementPayAmount.replace(",", "."));
+    const parsed = parseMoneyInput(statementPayAmount);
     if (isNaN(parsed) || parsed <= 0) return;
 
     payStatementMutation.mutate(
@@ -221,7 +224,9 @@ export default function AccountDetailScreen() {
       (account.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
         "wallet",
     );
-    setEditCreditLimit(account.creditLimit ? String(account.creditLimit) : "");
+    setEditCreditLimit(
+      account.creditLimit ? numberToMoneyInput(account.creditLimit) : "",
+    );
     setEditClosingDay(account.closingDay ? String(account.closingDay) : "");
     setEditDueDay(account.dueDay ? String(account.dueDay) : "");
     setShowEditAccountModal(true);
@@ -232,7 +237,7 @@ export default function AccountDetailScreen() {
 
     const parsedLimit =
       isCredit && editCreditLimit
-        ? parseFloat(editCreditLimit.replace(",", "."))
+        ? parseMoneyInput(editCreditLimit)
         : undefined;
     const parsedClosing =
       isCredit && editClosingDay ? parseInt(editClosingDay, 10) : undefined;
@@ -289,14 +294,14 @@ export default function AccountDetailScreen() {
 
   // Ajustar Saldo Handlers
   const handleOpenAdjustBalance = () => {
-    setAdjustTargetInput(account ? String(account.balance) : "");
+    setAdjustTargetInput(account ? numberToMoneyInput(account.balance) : "");
     setAdjustNote("");
     setShowAdjustModal(true);
   };
 
   const handlePromptConfirmAdjust = () => {
     if (!account) return;
-    const parsedTarget = parseFloat(adjustTargetInput.replace(",", "."));
+    const parsedTarget = parseMoneyInput(adjustTargetInput);
     if (isNaN(parsedTarget)) return;
 
     const currentBalance = account.balance;
@@ -354,12 +359,12 @@ export default function AccountDetailScreen() {
     setIsEditingTx(false);
     setTxEditDesc(tx.description);
     setTxEditNote(tx.note ?? "");
-    setTxEditAmount(String(tx.amount));
+    setTxEditAmount(numberToMoneyInput(tx.amount));
   };
 
   const handleSaveTx = () => {
     if (!selectedTx) return;
-    const parsed = parseFloat(txEditAmount.replace(",", "."));
+    const parsed = parseMoneyInput(txEditAmount);
     if (isNaN(parsed) || parsed <= 0) return;
 
     updateTxMutation.mutate(
@@ -1130,7 +1135,9 @@ export default function AccountDetailScreen() {
                     </Typography>
                     <TextInput
                       value={editCreditLimit}
-                      onChangeText={setEditCreditLimit}
+                      onChangeText={(txt) =>
+                        setEditCreditLimit(formatMoneyInput(txt))
+                      }
                       keyboardType="decimal-pad"
                       className="bg-surface-700/60 p-3 rounded-xl text-text-primary text-base font-bold"
                       placeholderTextColor={colors.text.muted}
@@ -1344,7 +1351,9 @@ export default function AccountDetailScreen() {
                   </Typography>
                   <TextInput
                     value={txEditAmount}
-                    onChangeText={setTxEditAmount}
+                    onChangeText={(txt) =>
+                      setTxEditAmount(formatMoneyInput(txt))
+                    }
                     keyboardType="decimal-pad"
                     className="bg-surface-700/60 p-3 rounded-xl text-text-primary text-xl font-bold"
                     placeholderTextColor={colors.text.muted}
@@ -1405,7 +1414,9 @@ export default function AccountDetailScreen() {
                   </Typography>
                   <TextInput
                     value={statementPayAmount}
-                    onChangeText={setStatementPayAmount}
+                    onChangeText={(txt) =>
+                      setStatementPayAmount(formatMoneyInput(txt))
+                    }
                     keyboardType="decimal-pad"
                     className="bg-surface-700/60 p-3 rounded-xl text-text-primary text-xl font-bold"
                     placeholderTextColor={colors.text.muted}
@@ -1540,7 +1551,9 @@ export default function AccountDetailScreen() {
               </Typography>
               <TextInput
                 value={adjustTargetInput}
-                onChangeText={setAdjustTargetInput}
+                onChangeText={(txt) =>
+                  setAdjustTargetInput(formatMoneyInput(txt, true))
+                }
                 placeholder="0"
                 keyboardType="numeric"
                 className="bg-surface-700 text-text-primary px-4 py-3 rounded-2xl text-lg font-bold border border-surface-600/50"
@@ -1551,7 +1564,7 @@ export default function AccountDetailScreen() {
 
             {/* Diferencia en vivo */}
             {(() => {
-              const parsed = parseFloat(adjustTargetInput.replace(",", "."));
+              const parsed = parseMoneyInput(adjustTargetInput);
               if (isNaN(parsed)) return null;
               const diff = parsed - account.balance;
               const isInc = diff > 0;
@@ -1635,9 +1648,7 @@ export default function AccountDetailScreen() {
                 variant="primary"
                 className="flex-1"
                 disabled={(() => {
-                  const parsed = parseFloat(
-                    adjustTargetInput.replace(",", "."),
-                  );
+                  const parsed = parseMoneyInput(adjustTargetInput);
                   return (
                     isNaN(parsed) || Math.abs(parsed - account.balance) < 0.001
                   );

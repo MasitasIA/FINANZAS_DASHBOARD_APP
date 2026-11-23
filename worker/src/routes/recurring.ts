@@ -8,6 +8,8 @@ import {
   sanitizeAmount,
   sanitizeDate,
   sanitizeTime,
+  sanitizeTheme,
+  sanitizeAccentTheme,
   parseSafeJsonBody,
 } from "../lib/sanitize";
 import { verifyAccountOwnership } from "../lib/rls";
@@ -150,6 +152,8 @@ export async function handleRecurring(
       settings: {
         userId,
         reminderTime,
+        theme: sanitizeTheme(settingsRow?.theme) ?? "light",
+        accentTheme: sanitizeAccentTheme(settingsRow?.accent_theme) ?? "crimson",
         updatedAt: settingsRow
           ? String(settingsRow.updated_at)
           : new Date().toISOString(),

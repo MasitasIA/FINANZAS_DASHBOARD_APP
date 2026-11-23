@@ -1,5 +1,11 @@
 import { error, success } from "../lib/response";
-import { sanitizeTime, sanitizeTheme, parseSafeJsonBody } from "../lib/sanitize";
+import {
+  sanitizeTime,
+  sanitizeTheme,
+  sanitizeAccentTheme,
+  parseSafeJsonBody,
+  type ValidAccentTheme,
+} from "../lib/sanitize";
 import type { Env, AuthenticatedUser } from "../types";
 
 export async function handleUserSettings(
@@ -23,6 +29,7 @@ export async function handleUserSettings(
       userId,
       reminderTime: row ? String(row.reminder_time || "09:00") : "09:00",
       theme: sanitizeTheme(row?.theme) ?? "light",
+      accentTheme: sanitizeAccentTheme(row?.accent_theme) ?? "crimson",
       updatedAt: row
         ? String(row.updated_at)
         : new Date().toISOString(),
@@ -38,8 +45,12 @@ export async function handleUserSettings(
 
     const hasReminder = parsed.data?.reminderTime !== undefined;
     const hasTheme = parsed.data?.theme !== undefined;
-    if (!hasReminder && !hasTheme) {
-      return error("Debes enviar reminderTime y/o theme", 400);
+    const hasAccent = parsed.data?.accentTheme !== undefined;
+    if (!hasReminder && !hasTheme && !hasAccent) {
+      return error(
+        "Debes enviar reminderTime, theme y/o accentTheme",
+        400,
+      );
     }
 
     let reminderTime: string | null = null;
@@ -61,16 +72,36 @@ export async function handleUserSettings(
       }
     }
 
+    let accentTheme: ValidAccentTheme | null = null;
+    if (hasAccent) {
+      accentTheme = sanitizeAccentTheme(parsed.data?.accentTheme);
+      if (!accentTheme) {
+        return error(
+          'Color de tema inválido. Usa "crimson", "ocean", "emerald", "violet", "amber" o "rose"',
+          400,
+        );
+      }
+    }
+
     // Los campos no enviados (null) conservan su valor actual / por defecto
     await env.DB.prepare(
-      `INSERT INTO user_settings (user_id, reminder_time, theme, updated_at)
-       VALUES (?, COALESCE(?, '09:00'), COALESCE(?, 'light'), datetime('now'))
+      `INSERT INTO user_settings (user_id, reminder_time, theme, accent_theme, updated_at)
+       VALUES (?, COALESCE(?, '09:00'), COALESCE(?, 'light'), COALESCE(?, 'crimson'), datetime('now'))
        ON CONFLICT(user_id) DO UPDATE SET
          reminder_time = COALESCE(?, user_settings.reminder_time),
          theme         = COALESCE(?, user_settings.theme),
+         accent_theme  = COALESCE(?, user_settings.accent_theme),
          updated_at    = datetime('now')`,
     )
-      .bind(userId, reminderTime, theme, reminderTime, theme)
+      .bind(
+        userId,
+        reminderTime,
+        theme,
+        accentTheme,
+        reminderTime,
+        theme,
+        accentTheme,
+      )
       .run();
 
     const updated = await env.DB.prepare(
@@ -85,6 +116,8 @@ export async function handleUserSettings(
         ? String(updated.reminder_time || "09:00")
         : (reminderTime ?? "09:00"),
       theme: sanitizeTheme(updated?.theme) ?? theme ?? "light",
+      accentTheme:
+        sanitizeAccentTheme(updated?.accent_theme) ?? accentTheme ?? "crimson",
       updatedAt: updated
         ? String(updated.updated_at)
         : new Date().toISOString(),
@@ -93,4 +126,3 @@ export async function handleUserSettings(
 
   return error("Método no permitido", 405);
 }
-

@@ -1007,6 +1007,7 @@ let mockUserSettings: UserSettings = {
   userId: "mock-user",
   reminderTime: "09:00",
   theme: "light",
+  accentTheme: "crimson",
   updatedAt: new Date().toISOString(),
 };
 

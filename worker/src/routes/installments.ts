@@ -95,10 +95,37 @@ export async function handleInstallments(
 
     const installmentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-    const categoryId = sanitizeIdentifier(body.categoryId) || "cat-other-exp";
+    const rawCatId = sanitizeIdentifier(body.categoryId) || "cat-other-exp";
+    const catRow = await env.DB.prepare(
+      "SELECT id FROM categories WHERE id = ?",
+    )
+      .bind(rawCatId)
+      .first();
+    const categoryId = catRow ? String(catRow.id) : "cat-other-exp";
 
-    // Insertar compra en cuotas y registrar primera cuota en transactions
+    // 1. Insertar primera cuota en transactions PRIMERO (para cumplir FK de credit_card_installments.transaction_id -> transactions.id)
+    // 2. Insertar plan de cuotas en credit_card_installments referenciando txId
     await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO transactions (
+           id, user_id, author_name, account_id, category_id, type,
+           amount, amount_cents, currency, description, date,
+           installment_id, installment_number, installments_total
+         ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, 1, ?)`,
+      ).bind(
+        txId,
+        userId,
+        user.displayName || "Usuario",
+        accountId,
+        categoryId,
+        installmentAmountCents / 100,
+        installmentAmountCents,
+        account.currency || "ARS",
+        `${description} (Cuota 1/${installmentsCount})`,
+        firstDueDate,
+        installmentId,
+        installmentsCount,
+      ),
       env.DB.prepare(
         `INSERT INTO credit_card_installments (
            id, user_id, account_id, transaction_id, description,
@@ -116,26 +143,6 @@ export async function handleInstallments(
         installmentsCount,
         installmentAmountCents,
         firstDueDate,
-      ),
-      env.DB.prepare(
-        `INSERT INTO transactions (
-           id, user_id, author_name, account_id, category_id, type,
-           amount, amount_cents, currency, description, date,
-           installment_id, installment_number, installments_total
-         ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, 1, ?)`,
-      ).bind(
-        txId,
-        userId,
-        user.displayName,
-        accountId,
-        categoryId,
-        installmentAmountCents / 100,
-        installmentAmountCents,
-        account.currency,
-        `${description} (Cuota 1/${installmentsCount})`,
-        firstDueDate,
-        installmentId,
-        installmentsCount,
       ),
     ]);
 

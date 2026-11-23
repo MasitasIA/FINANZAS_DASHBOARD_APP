@@ -37,7 +37,12 @@ import type {
   RecurringFrequency,
   RecurringItemType,
 } from "@/types";
-import { formatCurrency } from "@/utils/formatters";
+import {
+  formatCurrency,
+  formatMoneyInput,
+  numberToMoneyInput,
+  parseMoneyInput,
+} from "@/utils/formatters";
 import { accountColors } from "@/theme/palettes";
 import { useAppTheme } from "@/theme/useAppTheme";
 
@@ -215,7 +220,7 @@ export default function RecurringExpensesScreen() {
       item.categoryId || (t === "income" ? "cat-salary" : "cat-services"),
     );
     setName(item.name);
-    setAmount(String(item.amount));
+    setAmount(numberToMoneyInput(item.amount));
     setDueDate(item.dueDate || new Date().toISOString().slice(0, 10));
     setSelectedAccountId(item.accountId);
     setFrequency(item.frequency || "monthly");
@@ -232,14 +237,14 @@ export default function RecurringExpensesScreen() {
 
   function openApplyModal(item: RecurringExpense) {
     setApplyingItem(item);
-    setRealAmountInput(String(item.amount));
+    setRealAmountInput(numberToMoneyInput(item.amount));
     setUpdateBaseAmount(true);
     setApplyNote("");
   }
 
   function handleConfirmApply() {
     if (!applyingItem) return;
-    const parsedReal = parseFloat(realAmountInput.replace(",", "."));
+    const parsedReal = parseMoneyInput(realAmountInput);
     const finalAmount =
       !isNaN(parsedReal) && parsedReal > 0 ? parsedReal : applyingItem.amount;
     const amountChanged = Math.abs(finalAmount - applyingItem.amount) > 0.009;
@@ -292,7 +297,7 @@ export default function RecurringExpensesScreen() {
 
   function handleSave() {
     const cleanName = name.trim();
-    const parsedAmount = parseFloat(amount.replace(",", "."));
+    const parsedAmount = parseMoneyInput(amount);
     const parsedDate = normalizeDateInput(dueDate);
     const targetAccount =
       accounts.find((a) => a.id === selectedAccountId) ?? accounts[0];
@@ -401,7 +406,7 @@ export default function RecurringExpensesScreen() {
     (i) => (i.type || "expense") === activeTab,
   );
 
-  const parsedApplyNum = parseFloat(realAmountInput.replace(",", "."));
+  const parsedApplyNum = parseMoneyInput(realAmountInput);
   const applyAmountDiffers =
     applyingItem !== null &&
     !isNaN(parsedApplyNum) &&
@@ -1006,7 +1011,9 @@ export default function RecurringExpensesScreen() {
                 </View>
                 <TextInput
                   value={realAmountInput}
-                  onChangeText={setRealAmountInput}
+                  onChangeText={(txt) =>
+                    setRealAmountInput(formatMoneyInput(txt))
+                  }
                   keyboardType="decimal-pad"
                   placeholder="0.00"
                   placeholderTextColor={colors.text.muted}
@@ -1351,7 +1358,7 @@ export default function RecurringExpensesScreen() {
                   </Typography>
                   <TextInput
                     value={amount}
-                    onChangeText={setAmount}
+                    onChangeText={(txt) => setAmount(formatMoneyInput(txt))}
                     keyboardType="decimal-pad"
                     placeholder="0.00"
                     placeholderTextColor={colors.text.muted}

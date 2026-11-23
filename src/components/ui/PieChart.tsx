@@ -292,7 +292,11 @@ export function PieChart({
                 >
                   {selectedItem.label}
                 </Typography>
-                <Typography className="text-sm font-bold text-text-primary text-center">
+                <Typography
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-sm font-bold text-text-primary text-center max-w-full"
+                >
                   {formatCurrency(selectedItem.value)}
                 </Typography>
                 <View
@@ -315,7 +319,11 @@ export function PieChart({
                 <Typography variant="caption" muted className="text-[11px]">
                   {centerTitle}
                 </Typography>
-                <Typography className="text-sm font-bold text-text-primary text-center">
+                <Typography
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-sm font-bold text-text-primary text-center max-w-full"
+                >
                   {centerSubtitle || formatCurrency(total)}
                 </Typography>
                 <Typography

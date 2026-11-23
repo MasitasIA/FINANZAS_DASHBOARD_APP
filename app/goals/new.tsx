@@ -21,6 +21,7 @@ import { useCreateGoal } from "@/hooks/useGoals";
 import type { Currency } from "@/types";
 import { accountColors } from "@/theme/palettes";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { formatMoneyInput, parseMoneyInput } from "@/utils/formatters";
 
 const CURRENCIES: Currency[] = ["ARS", "USD", "EUR"];
 
@@ -89,10 +90,8 @@ export default function NewGoalScreen() {
     return undefined;
   };
 
-  const parsedTarget = parseFloat(targetAmount.replace(",", "."));
-  const parsedInitial = initialAmount
-    ? parseFloat(initialAmount.replace(",", "."))
-    : 0;
+  const parsedTarget = parseMoneyInput(targetAmount);
+  const parsedInitial = initialAmount ? parseMoneyInput(initialAmount) : 0;
 
   const isSaveDisabled =
     !name.trim() || isNaN(parsedTarget) || parsedTarget <= 0;
@@ -153,7 +152,7 @@ export default function NewGoalScreen() {
             </Typography>
             <TextInput
               value={targetAmount}
-              onChangeText={setTargetAmount}
+              onChangeText={(txt) => setTargetAmount(formatMoneyInput(txt))}
               placeholder="0,00"
               placeholderTextColor={colors.text.muted}
               keyboardType="decimal-pad"
@@ -169,7 +168,7 @@ export default function NewGoalScreen() {
             </Typography>
             <TextInput
               value={initialAmount}
-              onChangeText={setInitialAmount}
+              onChangeText={(txt) => setInitialAmount(formatMoneyInput(txt))}
               placeholder="0,00"
               placeholderTextColor={colors.text.muted}
               keyboardType="decimal-pad"

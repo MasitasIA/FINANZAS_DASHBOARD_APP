@@ -35,7 +35,10 @@ import {
 import {
   formatCurrency,
   formatDate,
+  formatMoneyInput,
   formatRelativeDate,
+  numberToMoneyInput,
+  parseMoneyInput,
 } from "@/utils/formatters";
 import type { GoalStatus, IconName, SavingsGoal, Transaction } from "@/types";
 import { useAppTheme } from "@/theme/useAppTheme";
@@ -200,7 +203,7 @@ export default function GoalDetailScreen() {
   // Abrir modal de Edición
   const handleOpenEdit = () => {
     setEditName(goal.name);
-    setEditTarget(String(goal.targetAmount));
+    setEditTarget(numberToMoneyInput(goal.targetAmount));
     setEditDeadline(goal.deadline ? goal.deadline.split("T")[0] : "");
     setEditStatus(goal.status);
     setEditColor(goal.color);
@@ -210,7 +213,7 @@ export default function GoalDetailScreen() {
 
   // Ejecutar Aporte
   const handleConfirmContribute = () => {
-    const amt = parseFloat(modalAmount.replace(",", "."));
+    const amt = parseMoneyInput(modalAmount);
     if (isNaN(amt) || amt <= 0) return;
     if (!isDirectIncome && !modalAccountId) return;
 
@@ -233,7 +236,7 @@ export default function GoalDetailScreen() {
 
   // Ejecutar Retiro
   const handleConfirmWithdraw = () => {
-    const amt = parseFloat(modalAmount.replace(",", "."));
+    const amt = parseMoneyInput(modalAmount);
     if (isNaN(amt) || amt <= 0 || !modalAccountId) return;
 
     withdraw(
@@ -253,7 +256,7 @@ export default function GoalDetailScreen() {
 
   // Ejecutar Guardado de Edición
   const handleConfirmEdit = () => {
-    const parsedTarget = parseFloat(editTarget.replace(",", "."));
+    const parsedTarget = parseMoneyInput(editTarget);
     if (!editName.trim() || isNaN(parsedTarget) || parsedTarget <= 0) return;
 
     let deadlineIso = goal.deadline;
@@ -828,7 +831,7 @@ export default function GoalDetailScreen() {
                 </Typography>
                 <TextInput
                   value={modalAmount}
-                  onChangeText={setModalAmount}
+                  onChangeText={(txt) => setModalAmount(formatMoneyInput(txt))}
                   placeholder="0,00"
                   placeholderTextColor={colors.text.muted}
                   keyboardType="decimal-pad"
@@ -1049,7 +1052,7 @@ export default function GoalDetailScreen() {
               </Typography>
               <TextInput
                 value={modalAmount}
-                onChangeText={setModalAmount}
+                onChangeText={(txt) => setModalAmount(formatMoneyInput(txt))}
                 placeholder="0,00"
                 placeholderTextColor={colors.text.muted}
                 keyboardType="decimal-pad"
@@ -1112,7 +1115,7 @@ export default function GoalDetailScreen() {
               disabled={
                 !modalAmount ||
                 !modalAccountId ||
-                parseFloat(modalAmount.replace(",", ".")) > goal.currentAmount
+                parseMoneyInput(modalAmount) > goal.currentAmount
               }
               onPress={handleConfirmWithdraw}
               className="mt-2"
@@ -1164,7 +1167,7 @@ export default function GoalDetailScreen() {
                 </Typography>
                 <TextInput
                   value={editTarget}
-                  onChangeText={setEditTarget}
+                  onChangeText={(txt) => setEditTarget(formatMoneyInput(txt))}
                   placeholder="0,00"
                   placeholderTextColor={colors.text.muted}
                   keyboardType="decimal-pad"

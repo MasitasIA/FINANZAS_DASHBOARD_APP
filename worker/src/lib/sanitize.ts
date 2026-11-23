@@ -72,6 +72,34 @@ export function sanitizeTheme(value: unknown): "light" | "dark" | null {
   return null;
 }
 
+export type ValidAccentTheme =
+  | "crimson"
+  | "ocean"
+  | "emerald"
+  | "violet"
+  | "amber"
+  | "rose";
+
+const VALID_ACCENT_THEMES = new Set<ValidAccentTheme>([
+  "crimson",
+  "ocean",
+  "emerald",
+  "violet",
+  "amber",
+  "rose",
+]);
+
+/** Devuelve el identificador de paleta de color o null si no es válido. */
+export function sanitizeAccentTheme(value: unknown): ValidAccentTheme | null {
+  if (
+    typeof value === "string" &&
+    VALID_ACCENT_THEMES.has(value as ValidAccentTheme)
+  ) {
+    return value as ValidAccentTheme;
+  }
+  return null;
+}
+
 export async function parseSafeJsonBody(
   request: Request,
   maxBytes = 16_384,

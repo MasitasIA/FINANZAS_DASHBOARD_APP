@@ -8,9 +8,11 @@ import { GoalCard } from "@/components/goals/GoalCard";
 import { JoinWithCodeModal } from "@/components/shared/ShareModals";
 import { useGoals } from "@/hooks/useGoals";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { useThemeStore } from "@/store/theme.store";
 
 export default function GoalsScreen() {
   const { colors } = useAppTheme();
+  const toggleSidebar = useThemeStore((s) => s.toggleSidebar);
   const { data, isLoading, error, refetch } = useGoals();
   const [joinVisible, setJoinVisible] = useState(false);
   const goals = data?.data ?? [];
@@ -22,7 +24,20 @@ export default function GoalsScreen() {
     <SafeAreaView edges={["top"]} className="flex-1 bg-surface-900">
       {/* ── Header ─────────────────────────────────────────── */}
       <View className="flex-row items-center justify-between px-4 pt-6 pb-4">
-        <Typography variant="h1">Metas</Typography>
+        <View className="flex-row items-center gap-3">
+          <Pressable
+            onPress={toggleSidebar}
+            className="w-10 h-10 rounded-2xl bg-surface-800 border border-surface-600/80 items-center justify-center active:opacity-80"
+            accessibilityLabel="Abrir menú lateral"
+          >
+            <MaterialCommunityIcons
+              name="menu"
+              size={22}
+              color={colors.text.primary}
+            />
+          </Pressable>
+          <Typography variant="h1">Metas</Typography>
+        </View>
         <View className="flex-row items-center gap-2">
           <Pressable
             onPress={() => setJoinVisible(true)}

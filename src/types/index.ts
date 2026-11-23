@@ -322,17 +322,25 @@ export interface RecurringApplyPayload {
 }
 
 export type ThemeMode = "light" | "dark";
+export type AccentTheme =
+  | "crimson"
+  | "ocean"
+  | "emerald"
+  | "violet"
+  | "amber"
+  | "rose";
 
 export interface UserSettings {
   userId: string;
   reminderTime: string; // Hora preferida del usuario "HH:mm" (ej: "09:00")
-  theme: ThemeMode; // Tema de la app elegido por el usuario (por defecto "light")
+  theme: ThemeMode; // Modo claro/oscuro elegido por el usuario (por defecto "light")
+  accentTheme?: AccentTheme; // Paleta de colores elegida por el usuario (por defecto "crimson")
   updatedAt: string;
 }
 
 /** Campos editables de user_settings (se envía solo lo que cambia) */
 export type UserSettingsPatch = Partial<
-  Pick<UserSettings, "reminderTime" | "theme">
+  Pick<UserSettings, "reminderTime" | "theme" | "accentTheme">
 >;
 
 export interface RecurringProcessResult {

@@ -9,6 +9,11 @@ import {
   calculateInterest,
   formatCents,
 } from "../money";
+import {
+  formatMoneyInput,
+  parseMoneyInput,
+  numberToMoneyInput,
+} from "../formatters";
 
 describe("Utilidades Financieras y Precisión Monetaria (money.ts)", () => {
   describe("toCents", () => {
@@ -105,6 +110,31 @@ describe("Utilidades Financieras y Precisión Monetaria (money.ts)", () => {
     it("formatea centavos como moneda localizada", () => {
       const formatted = formatCents(150000, "ARS"); // $1.500
       expect(formatted).toContain("1.500");
+    });
+  });
+
+  describe("formatMoneyInput / parseMoneyInput / numberToMoneyInput", () => {
+    it("agrega puntos separadores de miles automáticamente", () => {
+      expect(formatMoneyInput("1000")).toBe("1.000");
+      expect(formatMoneyInput("1000000")).toBe("1.000.000");
+      expect(formatMoneyInput("1.000.000")).toBe("1.000.000");
+      expect(formatMoneyInput("12500,50")).toBe("12.500,50");
+      expect(formatMoneyInput("12500,509")).toBe("12.500,50");
+      expect(formatMoneyInput("-50000", true)).toBe("-50.000");
+      expect(formatMoneyInput("-50000", false)).toBe("50.000");
+    });
+
+    it("parsea correctamente strings con puntos de miles y coma decimal", () => {
+      expect(parseMoneyInput("1.000.000")).toBe(1000000);
+      expect(parseMoneyInput("1.000.000,50")).toBe(1000000.5);
+      expect(parseMoneyInput("-25.500,25")).toBe(-25500.25);
+      expect(parseMoneyInput("")).toBeNaN();
+    });
+
+    it("convierte números JS a string formateado con puntos de miles", () => {
+      expect(numberToMoneyInput(1000000)).toBe("1.000.000");
+      expect(numberToMoneyInput(1250.5)).toBe("1.250,5");
+      expect(numberToMoneyInput(-45000)).toBe("-45.000");
     });
   });
 });

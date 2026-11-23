@@ -79,3 +79,65 @@ export function formatRelativeDate(isoString: string): string {
   return formatDate(isoString);
 }
 
+/**
+ * Formatea en tiempo real un string numérico ingresado en un TextInput
+ * agregando puntos separadores de miles (ej: "1000000" -> "1.000.000", "12500,5" -> "12.500,5").
+ * Usa "." para miles y "," para decimales (hasta 2 dígitos decimales).
+ */
+export function formatMoneyInput(raw: string, allowNegative = false): string {
+  if (!raw) return "";
+
+  const isNegative = allowNegative && raw.trim().startsWith("-");
+  // Quitar puntos de miles existentes y cualquier carácter no numérico excepto coma decimal
+  const cleaned = raw.replace(/\./g, "").replace(/[^0-9,]/g, "");
+
+  if (!cleaned) return isNegative ? "-" : "";
+
+  const commaIdx = cleaned.indexOf(",");
+  let intPart = commaIdx >= 0 ? cleaned.slice(0, commaIdx) : cleaned;
+  const decPart =
+    commaIdx >= 0 ? cleaned.slice(commaIdx + 1).replace(/,/g, "").slice(0, 2) : null;
+
+  // Quitar ceros a la izquierda innecesarios (pero conservar un "0" si es todo ceros o empieza con coma)
+  intPart = intPart.replace(/^0+(?=\d)/, "");
+  if (intPart === "" && decPart !== null) {
+    intPart = "0";
+  }
+
+  // Insertar puntos separadores de miles cada 3 dígitos desde la derecha
+  const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const sign = isNegative ? "-" : "";
+
+  if (decPart !== null) {
+    return `${sign}${formattedInt},${decPart}`;
+  }
+  return `${sign}${formattedInt}`;
+}
+
+/**
+ * Parsea un string formateado con puntos de miles y coma decimal a número JS.
+ * Ej: "1.000.000,50" -> 1000000.5, "1.000.000" -> 1000000, "" -> NaN.
+ */
+export function parseMoneyInput(formatted: string): number {
+  if (!formatted) return NaN;
+  const cleaned = formatted.trim().replace(/\./g, "").replace(",", ".");
+  if (!cleaned || cleaned === "-" || cleaned === ".") return NaN;
+  return parseFloat(cleaned);
+}
+
+/**
+ * Convierte un número JS (ej. 1000000 o 1250.5) al string formateado para inicializar un TextInput.
+ * Ej: 1000000 -> "1.000.000", 1250.5 -> "1.250,5".
+ */
+export function numberToMoneyInput(value: number | null | undefined): string {
+  if (value === null || value === undefined || isNaN(value)) return "";
+  const isNeg = value < 0;
+  const abs = Math.abs(value);
+  const rounded = Math.round(abs * 100) / 100;
+  const [intStr, decStr] = String(rounded).split(".");
+  const formattedInt = intStr.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const sign = isNeg ? "-" : "";
+  return decStr ? `${sign}${formattedInt},${decStr}` : `${sign}${formattedInt}`;
+}
+
+

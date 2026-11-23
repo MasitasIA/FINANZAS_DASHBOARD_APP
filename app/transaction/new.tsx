@@ -19,7 +19,11 @@ import { useGoals } from "@/hooks/useGoals";
 import { useCategories } from "@/hooks/useCategories";
 import type { TransactionType, Currency, IconName } from "@/types";
 import { useAppTheme } from "@/theme/useAppTheme";
-import { formatCurrency } from "@/utils/formatters";
+import {
+  formatCurrency,
+  formatMoneyInput,
+  parseMoneyInput,
+} from "@/utils/formatters";
 
 export default function NewTransactionScreen() {
   const { colors } = useAppTheme();
@@ -107,7 +111,7 @@ export default function NewTransactionScreen() {
     setSelectedCategoryId(firstCat?.id ?? null);
   };
 
-  const parsedAmount = parseFloat(amount.replace(",", "."));
+  const parsedAmount = parseMoneyInput(amount);
   const isSubmitDisabled =
     !amount ||
     isNaN(parsedAmount) ||
@@ -133,7 +137,7 @@ export default function NewTransactionScreen() {
 
     if (isCreditCard && installmentsCount > 1) {
       const parsedCash = cashPrice
-        ? parseFloat(cashPrice.replace(",", "."))
+        ? parseMoneyInput(cashPrice)
         : parsedAmount;
       createInstallmentMutation.mutate(
         {
@@ -222,7 +226,7 @@ export default function NewTransactionScreen() {
             </View>
             <TextInput
               value={amount}
-              onChangeText={setAmount}
+              onChangeText={(txt) => setAmount(formatMoneyInput(txt))}
               placeholder="0,00"
               placeholderTextColor={colors.text.muted}
               keyboardType="decimal-pad"
@@ -290,7 +294,7 @@ export default function NewTransactionScreen() {
                   </Typography>
                   <TextInput
                     value={cashPrice}
-                    onChangeText={setCashPrice}
+                    onChangeText={(txt) => setCashPrice(formatMoneyInput(txt))}
                     placeholder="Mismo importe si es sin interés"
                     placeholderTextColor={colors.text.muted}
                     keyboardType="decimal-pad"
@@ -298,8 +302,8 @@ export default function NewTransactionScreen() {
                   />
                   {Boolean(
                     cashPrice &&
-                      !isNaN(parseFloat(cashPrice.replace(",", "."))) &&
-                      parseFloat(cashPrice.replace(",", ".")) < parsedAmount,
+                      !isNaN(parseMoneyInput(cashPrice)) &&
+                      parseMoneyInput(cashPrice) < parsedAmount,
                   ) && (
                     <View className="flex-row items-center gap-1.5 bg-warning-500/10 px-2.5 py-1.5 rounded-lg border border-warning-500/20">
                       <MaterialCommunityIcons
@@ -309,13 +313,11 @@ export default function NewTransactionScreen() {
                       />
                       <Typography className="text-xs text-warning-500 font-medium">
                         {`Recargo financiero: +${formatCurrency(
-                          parsedAmount -
-                            parseFloat(cashPrice.replace(",", ".")),
+                          parsedAmount - parseMoneyInput(cashPrice),
                           activeCurrency,
                         )} (${(
-                          ((parsedAmount -
-                            parseFloat(cashPrice.replace(",", "."))) /
-                            parseFloat(cashPrice.replace(",", "."))) *
+                          ((parsedAmount - parseMoneyInput(cashPrice)) /
+                            parseMoneyInput(cashPrice)) *
                           100
                         ).toFixed(1)}%)`}
                       </Typography>

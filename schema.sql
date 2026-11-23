@@ -186,13 +186,17 @@ CREATE TABLE IF NOT EXISTS budgets (
 
 CREATE INDEX IF NOT EXISTS idx_budgets_user ON budgets(user_id, currency);
 
--- ── Configuración por usuario (hora de aviso para montos variables + tema) ────
+-- ── Configuración por usuario (hora de aviso para montos variables + tema y color) ────
 -- theme: 'light' (por defecto) | 'dark'
--- Para bases existentes: ALTER TABLE user_settings ADD COLUMN theme TEXT NOT NULL DEFAULT 'light';
+-- accent_theme: 'crimson' (por defecto) | 'ocean' | 'emerald' | 'violet' | 'amber' | 'rose'
+-- Para bases existentes:
+--   ALTER TABLE user_settings ADD COLUMN theme TEXT NOT NULL DEFAULT 'light';
+--   ALTER TABLE user_settings ADD COLUMN accent_theme TEXT NOT NULL DEFAULT 'crimson';
 CREATE TABLE IF NOT EXISTS user_settings (
   user_id       TEXT PRIMARY KEY,
   reminder_time TEXT NOT NULL DEFAULT '09:00',
   theme         TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
+  accent_theme  TEXT NOT NULL DEFAULT 'crimson' CHECK (accent_theme IN ('crimson', 'ocean', 'emerald', 'violet', 'amber', 'rose')),
   updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

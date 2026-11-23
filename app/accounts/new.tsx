@@ -21,6 +21,7 @@ import { useCreateAccount } from "@/hooks/useAccounts";
 import type { AccountType, Currency } from "@/types";
 import { accountColors } from "@/theme/palettes";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { formatMoneyInput, parseMoneyInput } from "@/utils/formatters";
 
 const ACCOUNT_TYPES: {
   type: AccountType;
@@ -67,7 +68,7 @@ export default function NewAccountScreen() {
   const handleSubmit = () => {
     if (!name.trim()) return;
 
-    const initialAmount = balance ? parseFloat(balance.replace(",", ".")) : 0;
+    const initialAmount = balance ? parseMoneyInput(balance) : 0;
     // Para tarjetas de crédito, el consumo inicial se guarda como balance negativo
     const finalBalance = isNaN(initialAmount)
       ? 0
@@ -77,7 +78,7 @@ export default function NewAccountScreen() {
 
     const parsedLimit =
       isCredit && creditLimit
-        ? parseFloat(creditLimit.replace(",", "."))
+        ? parseMoneyInput(creditLimit)
         : undefined;
     const parsedClosingDay =
       isCredit && closingDay ? parseInt(closingDay, 10) : undefined;
@@ -141,7 +142,7 @@ export default function NewAccountScreen() {
                 </Typography>
                 <TextInput
                   value={creditLimit}
-                  onChangeText={setCreditLimit}
+                  onChangeText={(txt) => setCreditLimit(formatMoneyInput(txt))}
                   placeholder="Ej: 500.000"
                   placeholderTextColor={colors.text.muted}
                   keyboardType="decimal-pad"
@@ -160,7 +161,7 @@ export default function NewAccountScreen() {
                 </Typography>
                 <TextInput
                   value={balance}
-                  onChangeText={setBalance}
+                  onChangeText={(txt) => setBalance(formatMoneyInput(txt))}
                   placeholder="0,00"
                   placeholderTextColor={colors.text.muted}
                   keyboardType="decimal-pad"
@@ -229,7 +230,7 @@ export default function NewAccountScreen() {
               </Typography>
               <TextInput
                 value={balance}
-                onChangeText={setBalance}
+                onChangeText={(txt) => setBalance(formatMoneyInput(txt, true))}
                 placeholder="0,00"
                 placeholderTextColor={colors.text.muted}
                 keyboardType="decimal-pad"

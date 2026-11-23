@@ -27,7 +27,12 @@ import {
   syncRecurringNotifications,
 } from "@/lib/notifications";
 import type { RecurringExpense } from "@/types";
-import { formatCurrency } from "@/utils/formatters";
+import {
+  formatCurrency,
+  formatMoneyInput,
+  numberToMoneyInput,
+  parseMoneyInput,
+} from "@/utils/formatters";
 import { useAppTheme } from "@/theme/useAppTheme";
 
 function getLocalDateAndTime(): { localDate: string; localTime: string } {
@@ -130,7 +135,7 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
             const target = items.find((i) => i.id === data.recurringId);
             if (target) {
               setPriceChanged(false);
-              setRealAmountInput(String(target.amount));
+              setRealAmountInput(numberToMoneyInput(target.amount));
               setUpdateBaseAmount(true);
               setVariableQueue((prev) => [
                 target,
@@ -158,7 +163,7 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
       const next = prev.slice(1);
       if (next[0]) {
         setPriceChanged(false);
-        setRealAmountInput(String(next[0].amount));
+        setRealAmountInput(numberToMoneyInput(next[0].amount));
         setUpdateBaseAmount(true);
       }
       return next;
@@ -196,7 +201,7 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
                   if (news.length === 0) return prev;
                   if (prev.length === 0 && news[0]) {
                     setPriceChanged(false);
-                    setRealAmountInput(String(news[0].amount));
+                    setRealAmountInput(numberToMoneyInput(news[0].amount));
                     setUpdateBaseAmount(true);
                   }
                   return [...prev, ...news];
@@ -221,7 +226,7 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
 
   function handleConfirmRegister() {
     if (!currentPromptItem) return;
-    const parsed = parseFloat(realAmountInput.replace(",", "."));
+    const parsed = parseMoneyInput(realAmountInput);
     const finalAmount =
       priceChanged && !isNaN(parsed) && parsed > 0
         ? parsed
@@ -254,7 +259,7 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
     advanceQueue(currentPromptItem.id);
   }
 
-  const parsedNum = parseFloat(realAmountInput.replace(",", "."));
+  const parsedNum = parseMoneyInput(realAmountInput);
   const amountDiffers =
     currentPromptItem !== null &&
     priceChanged &&
@@ -365,7 +370,9 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
                 <Pressable
                   onPress={() => {
                     setPriceChanged(false);
-                    setRealAmountInput(String(currentPromptItem.amount));
+                    setRealAmountInput(
+                      numberToMoneyInput(currentPromptItem.amount),
+                    );
                   }}
                   className={`flex-1 py-2.5 px-3 rounded-2xl border items-center ${
                     !priceChanged
@@ -407,7 +414,9 @@ export function RecurringAutoProcessor({ enabled }: { enabled: boolean }) {
                   </Typography>
                   <TextInput
                     value={realAmountInput}
-                    onChangeText={setRealAmountInput}
+                    onChangeText={(txt) =>
+                      setRealAmountInput(formatMoneyInput(txt))
+                    }
                     keyboardType="decimal-pad"
                     placeholder="0.00"
                     placeholderTextColor={colors.text.muted}

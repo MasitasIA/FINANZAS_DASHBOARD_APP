@@ -112,6 +112,16 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       // Columna ya existe
     }
 
+    try {
+      await db
+        .prepare(
+          "ALTER TABLE user_settings ADD COLUMN accent_theme TEXT NOT NULL DEFAULT 'crimson'",
+        )
+        .run();
+    } catch {
+      // Columna ya existe
+    }
+
     // Columnas de precisión en centavos enteros (INTEGER)
     const alterStatements = [
       "ALTER TABLE accounts ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0",
