@@ -20,11 +20,12 @@ export type GoalStatus = "active" | "completed" | "paused";
 // ─── Cuentas y Metas Compartidas ─────────────────────────────────────────────
 
 export type SharedResourceType = "account" | "goal";
+export type SharedRole = "owner" | "editor" | "viewer";
 
 export interface SharedMember {
   userId: string;
   displayName: string;
-  role: "owner" | "editor";
+  role: SharedRole;
   joinedAt?: string;
 }
 
@@ -32,6 +33,7 @@ export interface ShareInviteResponse {
   code: string;
   resourceType: SharedResourceType;
   resourceId: string;
+  role?: "editor" | "viewer";
   expiresAt: string;
 }
 
@@ -39,6 +41,19 @@ export interface ShareJoinResponse {
   resourceType: SharedResourceType;
   resourceId: string;
   resourceName: string;
+  role?: "editor" | "viewer";
+}
+
+export interface SharedAuditLog {
+  id: string;
+  resourceType: SharedResourceType;
+  resourceId: string;
+  userId: string;
+  userName: string;
+  action: string;
+  detail?: string | null;
+  details?: string | null;
+  createdAt: string;
 }
 
 // ─── Account ─────────────────────────────────────────────────────────────────
@@ -107,6 +122,14 @@ export interface Transaction {
   installmentId?: string;
   installmentNumber?: number;
   installmentsTotal?: number;
+  // Vinculación con pago de resumen de tarjeta
+  statementId?: string;
+  // Clave de idempotencia anti-duplicados
+  idempotencyKey?: string;
+  // Snapshot histórico de categoría eliminada
+  categoryNameSnapshot?: string;
+  categoryIconSnapshot?: string;
+  categoryColorSnapshot?: string;
 }
 
 // ─── Savings Goal ────────────────────────────────────────────────────────────
@@ -176,6 +199,25 @@ export interface CreditCardInstallment {
   createdAt: string;
 }
 
+export interface StatementPayment {
+  id: string;
+  userId?: string;
+  authorName?: string;
+  statementId: string;
+  accountId?: string;
+  cardAccountId?: string;
+  fromAccountId: string;
+  fromAccountName?: string | null;
+  transactionId?: string | null;
+  amount: number;
+  amountCents: number;
+  currency: Currency;
+  paymentType?: "partial" | "full" | "minimum";
+  date: string;
+  note?: string | null;
+  createdAt: string;
+}
+
 export interface CreditCardStatement {
   id: string;
   userId?: string;
@@ -198,6 +240,7 @@ export interface CreditCardStatement {
   paidAmount: number;
   paidAmountCents: number;
   status: StatementStatus;
+  payments?: StatementPayment[];
   createdAt: string;
   updatedAt: string;
 }
@@ -233,6 +276,9 @@ export interface Budget {
   amountCents: number;
   spentAmount?: number;
   spentAmountCents?: number;
+  previousSpentAmount?: number;
+  previousSpentAmountCents?: number;
+  momChangePercent?: number | null;
   percentage?: number;
   createdAt: string;
   updatedAt: string;

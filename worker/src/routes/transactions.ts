@@ -7,7 +7,13 @@ import {
   sanitizeDate,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership, verifyGoalOwnership } from "../lib/rls";
+import {
+  verifyAccountOwnership,
+  verifyAccountWriteAccess,
+  verifyGoalOwnership,
+  verifyGoalWriteAccess,
+  logSharedAudit,
+} from "../lib/rls";
 import { toCamelCaseTransaction } from "../lib/formatters";
 import type { Env, AuthenticatedUser } from "../types";
 
@@ -172,43 +178,59 @@ export async function handleTransactions(
         : rawCategoryId;
 
     if (!isDirectGoalIncome) {
-      // ── RLS: Verificar que la cuenta origen pertenezca o sea compartida con el usuario autenticado
-      const ownsOriginAccount = await verifyAccountOwnership(
+      // ── RLS: Verificar permiso de escritura en la cuenta origen (bloquea 'viewer')
+      const canWriteOrigin = await verifyAccountWriteAccess(
         env.DB,
         accountId,
         userId,
       );
-      if (!ownsOriginAccount) {
+      if (!canWriteOrigin) {
         return error(
-          "Acceso denegado: la cuenta origen no existe o no tienes acceso",
+          "Acceso denegado: la cuenta origen no existe o tienes permiso de solo lectura",
           403,
         );
       }
     }
 
-    // ── RLS: Si hay cuenta destino, verificar que también pertenezca o sea compartida
+    // ── RLS: Si hay cuenta destino, verificar permiso de escritura también
     if (toAccountId) {
-      const ownsDestAccount = await verifyAccountOwnership(
+      const canWriteDest = await verifyAccountWriteAccess(
         env.DB,
         toAccountId,
         userId,
       );
-      if (!ownsDestAccount) {
+      if (!canWriteDest) {
         return error(
-          "Acceso denegado: la cuenta destino no existe o no tienes acceso",
+          "Acceso denegado: la cuenta destino no existe o tienes permiso de solo lectura",
           403,
         );
       }
     }
 
-    // ── RLS: Si hay meta asociada, verificar que pertenezca o sea compartida
+    // ── RLS: Si hay meta asociada, verificar permiso de escritura
     if (goalId) {
-      const ownsGoal = await verifyGoalOwnership(env.DB, goalId, userId);
-      if (!ownsGoal) {
+      const canWriteGoal = await verifyGoalWriteAccess(env.DB, goalId, userId);
+      if (!canWriteGoal) {
         return error(
-          "Acceso denegado: la meta de ahorro no existe o no tienes acceso",
+          "Acceso denegado: la meta de ahorro no existe o tienes permiso de solo lectura",
           403,
         );
+      }
+    }
+
+    // ── Control de Idempotencia anti-duplicación (para cola offline y reintentos)
+    const idempotencyKey = body.idempotencyKey
+      ? sanitizeIdentifier(body.idempotencyKey, 64)
+      : null;
+
+    if (idempotencyKey) {
+      const existingByIdem = await env.DB.prepare(
+        "SELECT * FROM transactions WHERE user_id = ? AND idempotency_key = ? LIMIT 1",
+      )
+        .bind(userId, idempotencyKey)
+        .first();
+      if (existingByIdem) {
+        return success(toCamelCaseTransaction(existingByIdem), 200);
       }
     }
 
@@ -224,8 +246,8 @@ export async function handleTransactions(
         : Math.round(amount * 100);
 
     await env.DB.prepare(
-      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, to_account_id, goal_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, to_account_id, goal_id, idempotency_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -242,6 +264,7 @@ export async function handleTransactions(
         date,
         toAccountId,
         goalId,
+        idempotencyKey,
       )
       .run();
 

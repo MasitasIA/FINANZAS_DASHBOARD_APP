@@ -26,7 +26,10 @@ export async function handleReports(
 
     // Incluye transacciones normales + ingresos directos a metas que NO sean transferencias ('cat-savings')
     const txRows = await env.DB.prepare(
-      `SELECT t.*, c.name as cat_name, c.color as cat_color, c.icon as cat_icon
+      `SELECT t.*,
+              COALESCE(t.category_name_snapshot, c.name) as cat_name,
+              COALESCE(t.category_color_snapshot, c.color) as cat_color,
+              COALESCE(t.category_icon_snapshot, c.icon) as cat_icon
        FROM transactions t
        LEFT JOIN categories c ON t.category_id = c.id
        WHERE t.user_id = ?
@@ -38,8 +41,8 @@ export async function handleReports(
       .all();
 
     const txs = (txRows.results || []) as any[];
-    let totalIncome = 0;
-    let totalExpenses = 0;
+    let totalIncomeCents = 0;
+    let totalExpensesCents = 0;
     const expMap = new Map<string, any>();
     const incMap = new Map<string, any>();
 
@@ -47,46 +50,70 @@ export async function handleReports(
       if (tx.category_id === "cat-savings") continue;
       if (tx.goal_id && tx.type !== "income") continue;
 
+      const txCents =
+        tx.amount_cents != null
+          ? Math.round(Number(tx.amount_cents))
+          : Math.round(Number(tx.amount || 0) * 100);
+
       if (tx.type === "income") {
-        totalIncome += tx.amount;
-        const catId = tx.category_id || "cat-income-other";
-        const current = incMap.get(catId) || {
-          categoryId: catId,
+        totalIncomeCents += txCents;
+        const catKey = tx.category_name_snapshot
+          ? `snap:${tx.category_name_snapshot}`
+          : tx.category_id || "cat-income-other";
+        const current = incMap.get(catKey) || {
+          categoryId: tx.category_id || "cat-income-other",
           categoryName: tx.cat_name || "Otros ingresos",
           categoryIcon: tx.cat_icon || "cash",
           categoryColor: tx.cat_color || "#17b26a",
-          total: 0,
+          totalCents: 0,
           transactionCount: 0,
         };
-        current.total += tx.amount;
+        current.totalCents += txCents;
         current.transactionCount += 1;
-        incMap.set(catId, current);
+        incMap.set(catKey, current);
       } else if (tx.type === "expense") {
-        totalExpenses += tx.amount;
-        const catId = tx.category_id || "cat-expense-other";
-        const current = expMap.get(catId) || {
-          categoryId: catId,
+        totalExpensesCents += txCents;
+        const catKey = tx.category_name_snapshot
+          ? `snap:${tx.category_name_snapshot}`
+          : tx.category_id || "cat-expense-other";
+        const current = expMap.get(catKey) || {
+          categoryId: tx.category_id || "cat-expense-other",
           categoryName: tx.cat_name || "Otros gastos",
           categoryIcon: tx.cat_icon || "tag",
           categoryColor: tx.cat_color || "#68615e",
-          total: 0,
+          totalCents: 0,
           transactionCount: 0,
         };
-        current.total += tx.amount;
+        current.totalCents += txCents;
         current.transactionCount += 1;
-        expMap.set(catId, current);
+        expMap.set(catKey, current);
       }
     }
 
+    const totalIncome = totalIncomeCents / 100;
+    const totalExpenses = totalExpensesCents / 100;
+
     const byExpenseCategory = Array.from(expMap.values()).map((c) => ({
-      ...c,
-      percentage: totalExpenses > 0 ? (c.total / totalExpenses) * 100 : 0,
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      categoryIcon: c.categoryIcon,
+      categoryColor: c.categoryColor,
+      total: c.totalCents / 100,
+      transactionCount: c.transactionCount,
+      percentage:
+        totalExpensesCents > 0 ? (c.totalCents / totalExpensesCents) * 100 : 0,
     }));
     byExpenseCategory.sort((a, b) => b.total - a.total);
 
     const byIncomeCategory = Array.from(incMap.values()).map((c) => ({
-      ...c,
-      percentage: totalIncome > 0 ? (c.total / totalIncome) * 100 : 0,
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      categoryIcon: c.categoryIcon,
+      categoryColor: c.categoryColor,
+      total: c.totalCents / 100,
+      transactionCount: c.transactionCount,
+      percentage:
+        totalIncomeCents > 0 ? (c.totalCents / totalIncomeCents) * 100 : 0,
     }));
     byIncomeCategory.sort((a, b) => b.total - a.total);
 
@@ -95,7 +122,7 @@ export async function handleReports(
       year,
       totalIncome,
       totalExpenses,
-      netBalance: totalIncome - totalExpenses,
+      netBalance: (totalIncomeCents - totalExpensesCents) / 100,
       byCategory: byExpenseCategory,
       byExpenseCategory,
       byIncomeCategory,
@@ -112,7 +139,10 @@ export async function handleReports(
 
     // Incluye transacciones normales + ingresos directos a metas que NO sean transferencias ('cat-savings')
     const txRows = await env.DB.prepare(
-      `SELECT t.*, c.name as cat_name, c.color as cat_color, c.icon as cat_icon
+      `SELECT t.*,
+              COALESCE(t.category_name_snapshot, c.name) as cat_name,
+              COALESCE(t.category_color_snapshot, c.color) as cat_color,
+              COALESCE(t.category_icon_snapshot, c.icon) as cat_icon
        FROM transactions t
        LEFT JOIN categories c ON t.category_id = c.id
        WHERE t.user_id = ?
@@ -124,8 +154,8 @@ export async function handleReports(
       .all();
 
     const txs = (txRows.results || []) as any[];
-    let totalIncome = 0;
-    let totalExpenses = 0;
+    let totalIncomeCents = 0;
+    let totalExpensesCents = 0;
     const expMap = new Map<string, any>();
     const incMap = new Map<string, any>();
 
@@ -133,50 +163,74 @@ export async function handleReports(
       if (tx.category_id === "cat-savings") continue;
       if (tx.goal_id && tx.type !== "income") continue;
 
+      const txCents =
+        tx.amount_cents != null
+          ? Math.round(Number(tx.amount_cents))
+          : Math.round(Number(tx.amount || 0) * 100);
+
       if (tx.type === "income") {
-        totalIncome += tx.amount;
-        const catId = tx.category_id || "cat-income-other";
-        const current = incMap.get(catId) || {
-          categoryId: catId,
+        totalIncomeCents += txCents;
+        const catKey = tx.category_name_snapshot
+          ? `snap:${tx.category_name_snapshot}`
+          : tx.category_id || "cat-income-other";
+        const current = incMap.get(catKey) || {
+          categoryId: tx.category_id || "cat-income-other",
           categoryName: tx.cat_name || "Otros ingresos",
           categoryIcon: tx.cat_icon || "cash",
           categoryColor: tx.cat_color || "#17b26a",
-          total: 0,
+          totalCents: 0,
           transactionCount: 0,
         };
-        current.total += tx.amount;
+        current.totalCents += txCents;
         current.transactionCount += 1;
-        incMap.set(catId, current);
+        incMap.set(catKey, current);
       } else if (tx.type === "expense") {
-        totalExpenses += tx.amount;
-        const catId = tx.category_id || "cat-expense-other";
-        const current = expMap.get(catId) || {
-          categoryId: catId,
+        totalExpensesCents += txCents;
+        const catKey = tx.category_name_snapshot
+          ? `snap:${tx.category_name_snapshot}`
+          : tx.category_id || "cat-expense-other";
+        const current = expMap.get(catKey) || {
+          categoryId: tx.category_id || "cat-expense-other",
           categoryName: tx.cat_name || "Otros gastos",
           categoryIcon: tx.cat_icon || "tag",
           categoryColor: tx.cat_color || "#68615e",
-          total: 0,
+          totalCents: 0,
           transactionCount: 0,
         };
-        current.total += tx.amount;
+        current.totalCents += txCents;
         current.transactionCount += 1;
-        expMap.set(catId, current);
+        expMap.set(catKey, current);
       }
     }
 
+    const totalIncome = totalIncomeCents / 100;
+    const totalExpenses = totalExpensesCents / 100;
+
     const byExpenseCategory = Array.from(expMap.values()).map((c) => ({
-      ...c,
-      percentage: totalExpenses > 0 ? (c.total / totalExpenses) * 100 : 0,
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      categoryIcon: c.categoryIcon,
+      categoryColor: c.categoryColor,
+      total: c.totalCents / 100,
+      transactionCount: c.transactionCount,
+      percentage:
+        totalExpensesCents > 0 ? (c.totalCents / totalExpensesCents) * 100 : 0,
     }));
     byExpenseCategory.sort((a, b) => b.total - a.total);
 
     const byIncomeCategory = Array.from(incMap.values()).map((c) => ({
-      ...c,
-      percentage: totalIncome > 0 ? (c.total / totalIncome) * 100 : 0,
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      categoryIcon: c.categoryIcon,
+      categoryColor: c.categoryColor,
+      total: c.totalCents / 100,
+      transactionCount: c.transactionCount,
+      percentage:
+        totalIncomeCents > 0 ? (c.totalCents / totalIncomeCents) * 100 : 0,
     }));
     byIncomeCategory.sort((a, b) => b.total - a.total);
 
-    const netBalance = totalIncome - totalExpenses;
+    const netBalance = (totalIncomeCents - totalExpensesCents) / 100;
 
     const MONTH_NAMES = [
       "Ene",
@@ -195,22 +249,26 @@ export async function handleReports(
     const monthlyBreakdown = MONTH_NAMES.map((name, idx) => {
       const m = idx + 1;
       const mPrefix = `${year}-${String(m).padStart(2, "0")}`;
-      let inc = 0;
-      let exp = 0;
+      let incCents = 0;
+      let expCents = 0;
       for (const tx of txs) {
         if (tx.category_id === "cat-savings") continue;
         if (tx.goal_id && tx.type !== "income") continue;
         if (tx.date && tx.date.startsWith(mPrefix)) {
-          if (tx.type === "income") inc += tx.amount;
-          else if (tx.type === "expense") exp += tx.amount;
+          const txCents =
+            tx.amount_cents != null
+              ? Math.round(Number(tx.amount_cents))
+              : Math.round(Number(tx.amount || 0) * 100);
+          if (tx.type === "income") incCents += txCents;
+          else if (tx.type === "expense") expCents += txCents;
         }
       }
       return {
         month: m,
         monthName: name,
-        income: inc,
-        expense: exp,
-        net: inc - exp,
+        income: incCents / 100,
+        expense: expCents / 100,
+        net: (incCents - expCents) / 100,
       };
     });
 

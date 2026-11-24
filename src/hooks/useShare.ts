@@ -1,16 +1,36 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { shareService } from "@/services/share.service";
 import type { SharedResourceType } from "@/types";
 
 export function useCreateShareInvite() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({
       resourceType,
       resourceId,
+      role = "editor",
     }: {
       resourceType: SharedResourceType;
       resourceId: string;
-    }) => shareService.createInvite(resourceType, resourceId),
+      role?: "editor" | "viewer";
+    }) => shareService.createInvite(resourceType, resourceId, role),
+    onSuccess: (_res, { resourceType, resourceId }) => {
+      qc.invalidateQueries({
+        queryKey: ["share-audit", resourceType, resourceId],
+      });
+    },
+  });
+}
+
+export function useSharedAuditLogs(
+  resourceType: SharedResourceType,
+  resourceId: string,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ["share-audit", resourceType, resourceId],
+    queryFn: () => shareService.getAuditLogs(resourceType, resourceId),
+    enabled: Boolean(enabled && resourceId),
   });
 }
 

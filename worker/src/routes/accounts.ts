@@ -8,7 +8,11 @@ import {
   sanitizeAmount,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership } from "../lib/rls";
+import {
+  verifyAccountOwnership,
+  verifyAccountWriteAccess,
+  logSharedAudit,
+} from "../lib/rls";
 import { toCamelCaseAccount, enrichResourcesWithShared } from "../lib/formatters";
 import type { Env, AuthenticatedUser } from "../types";
 
@@ -161,8 +165,13 @@ export async function handleAccounts(
 
   if (path.startsWith("/accounts/") && method === "PATCH") {
     const id = sanitizeIdentifier(path.split("/")[2]);
-    const hasAccess = await verifyAccountOwnership(env.DB, id, userId);
-    if (!hasAccess) return error("Cuenta no encontrada", 404);
+    const hasAccess = await verifyAccountWriteAccess(env.DB, id, userId);
+    if (!hasAccess) {
+      return error(
+        "Cuenta no encontrada o tienes permiso de solo lectura",
+        403,
+      );
+    }
 
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
@@ -247,6 +256,18 @@ export async function handleAccounts(
       )
         .bind(...values)
         .run();
+
+      await logSharedAudit(env.DB, {
+        resourceType: "account",
+        resourceId: id,
+        userId,
+        userName: user.displayName,
+        action: body.balance !== undefined ? "adjust_balance" : "update_account",
+        detail:
+          body.balance !== undefined
+            ? `Ajustó el saldo de la cuenta a ${body.balance}`
+            : `Actualizó la configuración de la cuenta`,
+      });
     }
 
     const updated = await env.DB.prepare(
@@ -274,6 +295,9 @@ export async function handleAccounts(
       env.DB.prepare(
         "DELETE FROM share_invites WHERE resource_type = 'account' AND resource_id = ? AND owner_id = ?",
       ).bind(id, userId),
+      env.DB.prepare(
+        "DELETE FROM shared_audit_logs WHERE resource_type = 'account' AND resource_id = ?",
+      ).bind(id),
       env.DB.prepare(
         "DELETE FROM accounts WHERE id = ? AND user_id = ?",
       ).bind(id, userId),

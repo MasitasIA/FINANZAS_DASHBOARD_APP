@@ -24,21 +24,63 @@ import {
 import type { Currency } from "@/types";
 
 const CURRENCIES: Currency[] = ["ARS", "USD", "EUR"];
+const MONTH_NAMES = [
+  "Enero",
+  "Febrero",
+  "Marzo",
+  "Abril",
+  "Mayo",
+  "Junio",
+  "Julio",
+  "Agosto",
+  "Septiembre",
+  "Octubre",
+  "Noviembre",
+  "Diciembre",
+];
 
 export default function BudgetsScreen() {
   const { colors } = useAppTheme();
   const toggleSidebar = useThemeStore((s) => s.toggleSidebar);
   const preferredCurrency = useThemeStore((s) => s.defaultCurrency);
 
+  const now = useMemo(() => new Date(), []);
+  const [selectedYear, setSelectedYear] = useState(now.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1); // 1-12
   const [currency, setCurrency] = useState<Currency>(preferredCurrency || "ARS");
   const [showModal, setShowModal] = useState(false);
   const [selectedCatId, setSelectedCatId] = useState("");
   const [amountStr, setAmountStr] = useState("");
 
-  const { data: budgetsData, isLoading } = useBudgets();
+  const { data: budgetsData, isLoading } = useBudgets(
+    currency,
+    selectedMonth,
+    selectedYear,
+  );
   const { data: categoriesData } = useCategories();
   const setBudgetMutation = useSetBudget();
   const deleteBudgetMutation = useDeleteBudget();
+
+  const handlePrevMonth = () => {
+    if (selectedMonth === 1) {
+      setSelectedMonth(12);
+      setSelectedYear((y) => y - 1);
+    } else {
+      setSelectedMonth((m) => m - 1);
+    }
+  };
+
+  const handleNextMonth = () => {
+    if (selectedMonth === 12) {
+      setSelectedMonth(1);
+      setSelectedYear((y) => y + 1);
+    } else {
+      setSelectedMonth((m) => m + 1);
+    }
+  };
+
+  const isCurrentPeriod =
+    selectedYear === now.getFullYear() && selectedMonth === now.getMonth() + 1;
 
   const allBudgets = useMemo(
     () => budgetsData?.data ?? [],
@@ -128,6 +170,51 @@ export default function BudgetsScreen() {
             size="sm"
             onPress={() => handleOpenModal()}
           />
+        </View>
+
+        {/* Selector de Período (Mes y Año) */}
+        <View className="flex-row items-center justify-between bg-surface-800 border border-surface-600/80 rounded-2xl p-2 mb-3">
+          <Pressable
+            onPress={handlePrevMonth}
+            className="w-9 h-9 rounded-xl bg-surface-700 items-center justify-center active:opacity-75"
+            accessibilityLabel="Mes anterior"
+          >
+            <MaterialCommunityIcons
+              name="chevron-left"
+              size={22}
+              color={colors.text.primary}
+            />
+          </Pressable>
+
+          <View className="items-center flex-1 px-2">
+            <Typography className="text-sm font-bold text-text-primary">
+              {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
+            </Typography>
+            {!isCurrentPeriod && (
+              <Pressable
+                onPress={() => {
+                  setSelectedYear(now.getFullYear());
+                  setSelectedMonth(now.getMonth() + 1);
+                }}
+              >
+                <Typography className="text-[11px] font-semibold text-primary-600">
+                  Volver al mes actual
+                </Typography>
+              </Pressable>
+            )}
+          </View>
+
+          <Pressable
+            onPress={handleNextMonth}
+            className="w-9 h-9 rounded-xl bg-surface-700 items-center justify-center active:opacity-75"
+            accessibilityLabel="Mes siguiente"
+          >
+            <MaterialCommunityIcons
+              name="chevron-right"
+              size={22}
+              color={colors.text.primary}
+            />
+          </Pressable>
         </View>
 
         {/* Selector de moneda y acceso al simulador */}
@@ -354,6 +441,39 @@ export default function BudgetsScreen() {
                         </Typography>
                       </Typography>
                     </View>
+
+                    {b.previousSpentAmount !== undefined && (
+                      <View className="flex-row items-center justify-between pt-1.5 border-t border-surface-600/40">
+                        <Typography
+                          variant="caption"
+                          muted
+                          className="text-[11px]"
+                        >
+                          Mes anterior:{" "}
+                          {formatCurrency(b.previousSpentAmount, b.currency)}
+                        </Typography>
+                        {b.momChangePercent != null && (
+                          <View
+                            className={`px-2 py-0.5 rounded-md ${
+                              b.momChangePercent > 0
+                                ? "bg-danger-500/15"
+                                : "bg-success-500/15"
+                            }`}
+                          >
+                            <Typography
+                              className={`text-[10px] font-bold ${
+                                b.momChangePercent > 0
+                                  ? "text-danger-500"
+                                  : "text-success-500"
+                              }`}
+                            >
+                              {b.momChangePercent > 0 ? "+" : ""}
+                              {b.momChangePercent}% vs mes ant.
+                            </Typography>
+                          </View>
+                        )}
+                      </View>
+                    )}
                   </Card>
                 </Pressable>
               );

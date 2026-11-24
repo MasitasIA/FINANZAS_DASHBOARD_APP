@@ -1,4 +1,4 @@
-import { json, error, success } from "../lib/response";
+import { error, success } from "../lib/response";
 import {
   sanitizeText,
   sanitizeIdentifier,
@@ -6,7 +6,7 @@ import {
   sanitizeDate,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership } from "../lib/rls";
+import { verifyAccountOwnership, verifyAccountWriteAccess } from "../lib/rls";
 import { toCamelCaseStatement } from "../lib/formatters";
 import type { Env, AuthenticatedUser } from "../types";
 
@@ -41,12 +41,44 @@ export async function handleStatements(
 
     query += " ORDER BY s.closing_date DESC";
 
-    const rows = (await env.DB.prepare(query).bind(...params).all()).results;
-    return success(rows.map(toCamelCaseStatement));
+    const rows = (
+      await env.DB.prepare(query)
+        .bind(...params)
+        .all()
+    ).results as any[];
+
+    // Adjuntar el historial individual de pagos parciales/totales a cada resumen
+    if (rows.length === 0) return success([]);
+
+    const statementIds = rows.map((r) => String(r.id));
+    const placeholders = statementIds.map(() => "?").join(",");
+    const paymentsRows = (
+      await env.DB.prepare(
+        `SELECT * FROM statement_payments
+         WHERE statement_id IN (${placeholders})
+         ORDER BY date DESC, created_at DESC`,
+      )
+        .bind(...statementIds)
+        .all()
+    ).results as any[];
+
+    const paymentsByStmt = new Map<string, any[]>();
+    for (const p of paymentsRows) {
+      const sId = String(p.statement_id);
+      const list = paymentsByStmt.get(sId) ?? [];
+      list.push(p);
+      paymentsByStmt.set(sId, list);
+    }
+
+    return success(
+      rows.map((r) =>
+        toCamelCaseStatement(r, paymentsByStmt.get(String(r.id)) ?? []),
+      ),
+    );
   }
 
   // POST /statements/generate
-  // Genera un resumen del período para una tarjeta de crédito
+  // Genera un resumen del período para una tarjeta de crédito con control de duplicación por período
   if (path === "/statements/generate" && method === "POST") {
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
@@ -55,12 +87,11 @@ export async function handleStatements(
     const accountId = sanitizeIdentifier(body.accountId);
     if (!accountId) return error("La cuenta es obligatoria", 400);
 
-    const hasAccess = await verifyAccountOwnership(env.DB, accountId, userId);
-    if (!hasAccess) return error("No tienes acceso a esta tarjeta", 403);
+    const hasAccess = await verifyAccountWriteAccess(env.DB, accountId, userId);
+    if (!hasAccess)
+      return error("No tienes permiso de escritura en esta tarjeta", 403);
 
-    const account = await env.DB.prepare(
-      "SELECT * FROM accounts WHERE id = ?",
-    )
+    const account = await env.DB.prepare("SELECT * FROM accounts WHERE id = ?")
       .bind(accountId)
       .first();
 
@@ -68,9 +99,11 @@ export async function handleStatements(
       return error("La cuenta debe ser una tarjeta de crédito", 400);
     }
 
-    const today = new Date().toISOString().slice(0, 10);
-    const closingDay = Number(account.closing_day || 20);
-    const dueDay = Number(account.due_day || 5);
+    const closingDay = Math.min(
+      28,
+      Math.max(1, Number(account.closing_day || 20)),
+    );
+    const dueDay = Math.min(28, Math.max(1, Number(account.due_day || 5)));
 
     // Calcular fechas del período
     const now = new Date();
@@ -85,25 +118,31 @@ export async function handleStatements(
         `${curMonth === 11 ? curYear + 1 : curYear}-${String(((curMonth + 1) % 12) + 1).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`,
     );
 
-    // Period start = 1 mes antes del cierre
-    const periodStartDate = new Date(closingDate);
-    periodStartDate.setMonth(periodStartDate.getMonth() - 1);
-    periodStartDate.setDate(periodStartDate.getDate() + 1);
-    const periodStart = periodStartDate.toISOString().slice(0, 10);
+    if (dueDate <= closingDate) {
+      return error(
+        "La fecha de vencimiento debe ser posterior a la fecha de cierre",
+        400,
+      );
+    }
 
-    // Consumos del período en centavos
-    const chargesRes = await env.DB.prepare(
-      `SELECT COALESCE(SUM(amount_cents), 0) AS total_cents
-       FROM transactions
-       WHERE account_id = ? AND type = 'expense'
-         AND date BETWEEN ? AND ?`,
+    // Control anti-duplicación: verificar si ya existe un resumen cerrado para esta tarjeta en el mismo mes de cierre (YYYY-MM)
+    const closingMonthPrefix = closingDate.slice(0, 7);
+    const existingForPeriod = await env.DB.prepare(
+      `SELECT id, closing_date FROM credit_card_statements
+       WHERE account_id = ? AND substr(closing_date, 1, 7) = ?
+       LIMIT 1`,
     )
-      .bind(accountId, periodStart, closingDate)
+      .bind(accountId, closingMonthPrefix)
       .first();
 
-    const chargesCents = Number(chargesRes?.total_cents || 0);
+    if (existingForPeriod) {
+      return error(
+        `Ya existe un resumen emitido para el período ${closingMonthPrefix} (cierre ${existingForPeriod.closing_date})`,
+        409,
+      );
+    }
 
-    // Saldo impago de resumen anterior
+    // Period start = día siguiente al último resumen cerrado, o 1 mes antes del cierre
     const lastStatement = await env.DB.prepare(
       `SELECT * FROM credit_card_statements
        WHERE account_id = ? AND closing_date < ?
@@ -111,6 +150,35 @@ export async function handleStatements(
     )
       .bind(accountId, closingDate)
       .first();
+
+    let periodStart: string;
+    if (lastStatement && lastStatement.closing_date) {
+      const prevClose = new Date(
+        `${String(lastStatement.closing_date)}T12:00:00Z`,
+      );
+      prevClose.setUTCDate(prevClose.getUTCDate() + 1);
+      periodStart = prevClose.toISOString().slice(0, 10);
+    } else {
+      const periodStartDate = new Date(`${closingDate}T12:00:00Z`);
+      periodStartDate.setUTCMonth(periodStartDate.getUTCMonth() - 1);
+      periodStartDate.setUTCDate(periodStartDate.getUTCDate() + 1);
+      periodStart = periodStartDate.toISOString().slice(0, 10);
+    }
+
+    // Consumos directos en 1 pago vs compras en cuotas registradas en el período (sin duplicar contablemente)
+    const chargesRes = await env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN installment_id IS NULL THEN amount_cents ELSE 0 END), 0) AS one_off_cents,
+         COALESCE(SUM(CASE WHEN installment_id IS NOT NULL THEN amount_cents ELSE 0 END), 0) AS installment_tx_cents
+       FROM transactions
+       WHERE account_id = ? AND type = 'expense'
+         AND date BETWEEN ? AND ?`,
+    )
+      .bind(accountId, periodStart, closingDate)
+      .first();
+
+    const chargesCents = Number(chargesRes?.one_off_cents || 0);
+    const installmentsCents = Number(chargesRes?.installment_tx_cents || 0);
 
     let previousBalanceCents = 0;
     if (lastStatement) {
@@ -122,10 +190,11 @@ export async function handleStatements(
     }
 
     const interestCents = body.interestCents
-      ? Math.round(Number(body.interestCents))
+      ? Math.max(0, Math.round(Number(body.interestCents)))
       : 0;
-    const totalDueCents = previousBalanceCents + chargesCents + interestCents;
-    const minimumDueCents = Math.round(totalDueCents * 0.1); // 10% pago mínimo habitual
+    const totalDueCents =
+      previousBalanceCents + chargesCents + installmentsCents + interestCents;
+    const minimumDueCents = Math.round(totalDueCents * 0.1);
 
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
@@ -135,7 +204,7 @@ export async function handleStatements(
          previous_balance_cents, charges_cents, installments_cents,
          interest_cents, total_due_cents, minimum_due_cents,
          paid_amount_cents, status
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, 'closed')`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'closed')`,
     )
       .bind(
         id,
@@ -146,6 +215,7 @@ export async function handleStatements(
         dueDate,
         previousBalanceCents,
         chargesCents,
+        installmentsCents,
         interestCents,
         totalDueCents,
         minimumDueCents,
@@ -158,11 +228,11 @@ export async function handleStatements(
       .bind(id)
       .first();
 
-    return success(toCamelCaseStatement(created), 201);
+    return success(toCamelCaseStatement(created, []), 201);
   }
 
   // POST /statements/:id/pay
-  // Registra el pago total o parcial de un resumen
+  // Registra el pago total o parcial de un resumen en statement_payments y transactions
   if (
     path.startsWith("/statements/") &&
     path.endsWith("/pay") &&
@@ -174,22 +244,42 @@ export async function handleStatements(
     const body = parsed.data;
 
     const statement = await env.DB.prepare(
-      "SELECT * FROM credit_card_statements WHERE id = ? AND (user_id = ? OR EXISTS (SELECT 1 FROM shared_members sm WHERE sm.resource_type = 'account' AND sm.resource_id = credit_card_statements.account_id AND sm.user_id = ?))",
+      `SELECT s.*, a.currency AS account_currency, a.name AS account_name
+       FROM credit_card_statements s
+       JOIN accounts a ON s.account_id = a.id
+       WHERE s.id = ?
+         AND (s.user_id = ? OR EXISTS (
+           SELECT 1 FROM shared_members sm
+           WHERE sm.resource_type = 'account' AND sm.resource_id = s.account_id AND sm.user_id = ?
+         ))`,
     )
       .bind(statementId, userId, userId)
       .first();
 
     if (!statement) return error("Resumen no encontrado", 404);
+    if (statement.status === "paid_full") {
+      return error("Este resumen ya se encuentra pagado en su totalidad", 409);
+    }
 
     const fromAccountId = sanitizeIdentifier(body.fromAccountId);
-    if (!fromAccountId) return error("Debes seleccionar una cuenta de origen", 400);
+    if (!fromAccountId) {
+      return error("Debes seleccionar una cuenta de origen", 400);
+    }
+    if (fromAccountId === String(statement.account_id)) {
+      return error(
+        "La cuenta de pago no puede ser la misma tarjeta de crédito",
+        400,
+      );
+    }
 
-    const hasFromAccess = await verifyAccountOwnership(
+    const hasFromAccess = await verifyAccountWriteAccess(
       env.DB,
       fromAccountId,
       userId,
     );
-    if (!hasFromAccess) return error("No tienes acceso a la cuenta de pago", 403);
+    if (!hasFromAccess) {
+      return error("No tienes permiso de escritura en la cuenta de pago", 403);
+    }
 
     const payAmount = sanitizeAmount(body.amount, false, false);
     if (payAmount === null || payAmount <= 0) {
@@ -197,35 +287,64 @@ export async function handleStatements(
     }
 
     const payAmountCents = Math.round(payAmount * 100);
-    const newPaidAmountCents =
-      Number(statement.paid_amount_cents || 0) + payAmountCents;
+    const currentPaidCents = Number(statement.paid_amount_cents || 0);
     const totalDueCents = Number(statement.total_due_cents || 0);
+    const newPaidAmountCents = currentPaidCents + payAmountCents;
     const newStatus =
       newPaidAmountCents >= totalDueCents ? "paid_full" : "paid_partial";
 
     const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-    const txDate = sanitizeDate(body.date || new Date().toISOString().slice(0, 10));
-    const txNote = sanitizeText(body.note || `Pago de resumen vencimiento ${statement.due_date}`, 200);
+    const paymentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    const txDate = sanitizeDate(
+      body.date || new Date().toISOString().slice(0, 10),
+    );
+    const txNote = sanitizeText(
+      body.note || `Pago de resumen vencimiento ${statement.due_date}`,
+      200,
+    );
+    const cardCurrency = String(statement.account_currency || "ARS");
 
-    // Registrar pago como transferencia desde la cuenta de débito/caja a la tarjeta
+    // 1. Insertar transacción de transferencia (vinculada con statement_id)
+    // 2. Insertar registro histórico en statement_payments
+    // 3. Actualizar acumulado y estado del resumen
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO transactions (
            id, user_id, author_name, account_id, to_account_id,
            category_id, type, amount, amount_cents, currency,
-           description, note, date
-         ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, 'Pago de tarjeta de crédito', ?, ?)`,
+           description, note, date, statement_id
+         ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         txId,
         userId,
-        user.displayName,
+        user.displayName || "Usuario",
         fromAccountId,
         statement.account_id,
-        payAmount,
+        payAmountCents / 100,
         payAmountCents,
-        "ARS",
+        cardCurrency,
+        `Pago de tarjeta: ${statement.account_name || "Resumen"}`,
         txNote,
         txDate,
+        statementId,
+      ),
+      env.DB.prepare(
+        `INSERT INTO statement_payments (
+           id, statement_id, account_id, from_account_id, transaction_id,
+           user_id, author_name, amount_cents, currency, date, note
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        paymentId,
+        statementId,
+        statement.account_id,
+        fromAccountId,
+        txId,
+        userId,
+        user.displayName || "Usuario",
+        payAmountCents,
+        cardCurrency,
+        txDate,
+        txNote,
       ),
       env.DB.prepare(
         `UPDATE credit_card_statements
@@ -240,9 +359,16 @@ export async function handleStatements(
       .bind(statementId)
       .first();
 
-    return success(toCamelCaseStatement(updated));
+    const payments = (
+      await env.DB.prepare(
+        "SELECT * FROM statement_payments WHERE statement_id = ? ORDER BY date DESC, created_at DESC",
+      )
+        .bind(statementId)
+        .all()
+    ).results as any[];
+
+    return success(toCamelCaseStatement(updated, payments));
   }
 
   return error("Ruta de resúmenes no encontrada", 404);
 }
-

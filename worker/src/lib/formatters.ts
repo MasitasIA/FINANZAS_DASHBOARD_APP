@@ -35,9 +35,9 @@ export function toCamelCaseAccount(row: any) {
 export function toCamelCaseTransaction(row: any) {
   if (!row) return null;
   const amountCents =
-    row.amount_cents != null
-      ? row.amount_cents
-      : Math.round((row.amount ?? 0) * 100);
+    row.amount_cents != null && row.amount_cents !== 0
+      ? Number(row.amount_cents)
+      : Math.round((Number(row.amount) || 0) * 100);
 
   return {
     id: row.id,
@@ -45,6 +45,9 @@ export function toCamelCaseTransaction(row: any) {
     authorName: row.author_name ?? undefined,
     accountId: row.account_id,
     categoryId: row.category_id,
+    categoryNameSnapshot: row.category_name_snapshot ?? undefined,
+    categoryIconSnapshot: row.category_icon_snapshot ?? undefined,
+    categoryColorSnapshot: row.category_color_snapshot ?? undefined,
     type: row.type,
     amount: amountCents / 100,
     amountCents,
@@ -57,6 +60,8 @@ export function toCamelCaseTransaction(row: any) {
     installmentId: row.installment_id ?? undefined,
     installmentNumber: row.installment_number ?? undefined,
     installmentsTotal: row.installments_total ?? undefined,
+    statementId: row.statement_id ?? undefined,
+    idempotencyKey: row.idempotency_key ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -98,15 +103,35 @@ export function toCamelCaseInstallment(row: any) {
   };
 }
 
-export function toCamelCaseStatement(row: any) {
+export function toCamelCaseStatementPayment(row: any) {
   if (!row) return null;
-  const prevCents = row.previous_balance_cents ?? 0;
-  const chargesCents = row.charges_cents ?? 0;
-  const instCents = row.installments_cents ?? 0;
-  const interestCents = row.interest_cents ?? 0;
-  const totalDueCents = row.total_due_cents ?? 0;
-  const minDueCents = row.minimum_due_cents ?? 0;
-  const paidCents = row.paid_amount_cents ?? 0;
+  const amountCents = Number(row.amount_cents ?? 0);
+  return {
+    id: row.id,
+    statementId: row.statement_id,
+    accountId: row.account_id,
+    fromAccountId: row.from_account_id,
+    transactionId: row.transaction_id ?? undefined,
+    userId: row.user_id,
+    authorName: row.author_name ?? undefined,
+    amount: amountCents / 100,
+    amountCents,
+    currency: row.currency || "ARS",
+    date: row.date,
+    note: row.note ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
+export function toCamelCaseStatement(row: any, payments?: any[]) {
+  if (!row) return null;
+  const prevCents = Number(row.previous_balance_cents ?? 0);
+  const chargesCents = Number(row.charges_cents ?? 0);
+  const instCents = Number(row.installments_cents ?? 0);
+  const interestCents = Number(row.interest_cents ?? 0);
+  const totalDueCents = Number(row.total_due_cents ?? 0);
+  const minDueCents = Number(row.minimum_due_cents ?? 0);
+  const paidCents = Number(row.paid_amount_cents ?? 0);
 
   return {
     id: row.id,
@@ -130,6 +155,7 @@ export function toCamelCaseStatement(row: any) {
     paidAmount: paidCents / 100,
     paidAmountCents: paidCents,
     status: row.status,
+    payments: payments ? payments.map(toCamelCaseStatementPayment) : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -139,13 +165,18 @@ export function toCamelCaseBudget(row: any) {
   if (!row) return null;
   const amountCents =
     row.amount_cents != null
-      ? row.amount_cents
-      : Math.round((row.amount ?? 0) * 100);
-  const spentCents = row.spent_amount_cents ?? 0;
+      ? Number(row.amount_cents)
+      : Math.round((Number(row.amount) || 0) * 100);
+  const spentCents = Number(row.spent_amount_cents ?? 0);
+  const prevSpentCents = Number(row.prev_spent_amount_cents ?? 0);
   const pct =
-    amountCents > 0
-      ? Math.round((spentCents / amountCents) * 100)
-      : 0;
+    amountCents > 0 ? Math.round((spentCents / amountCents) * 100) : 0;
+  const momChangePercent =
+    prevSpentCents > 0
+      ? Math.round(((spentCents - prevSpentCents) / prevSpentCents) * 100)
+      : spentCents > 0
+        ? 100
+        : 0;
 
   return {
     id: row.id,
@@ -159,6 +190,9 @@ export function toCamelCaseBudget(row: any) {
     amountCents,
     spentAmount: spentCents / 100,
     spentAmountCents: spentCents,
+    previousSpentAmount: prevSpentCents / 100,
+    previousSpentAmountCents: prevSpentCents,
+    momChangePercent,
     percentage: pct,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -343,4 +377,3 @@ export function computeNextDueDate(
   }
   return formatted;
 }
-

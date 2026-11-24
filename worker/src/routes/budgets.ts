@@ -1,4 +1,4 @@
-import { json, error, success } from "../lib/response";
+import { error, success } from "../lib/response";
 import {
   sanitizeIdentifier,
   sanitizeCurrency,
@@ -18,19 +18,34 @@ export async function handleBudgets(
   const method = request.method;
   const { userId } = user;
 
-  // GET /budgets
+  // GET /budgets?currency=ARS&year=2026&month=11
   if (path === "/budgets" && method === "GET") {
-    const currency = sanitizeCurrency(url.searchParams.get("currency") || "ARS");
+    const rawCurr = url.searchParams.get("currency");
+    const currencyFilter = rawCurr ? sanitizeCurrency(rawCurr) : null;
     const now = new Date();
-    const year = parseInt(url.searchParams.get("year") || String(now.getFullYear()), 10) || now.getFullYear();
-    const month = parseInt(url.searchParams.get("month") || String(now.getMonth() + 1), 10) || (now.getMonth() + 1);
+    const year =
+      parseInt(url.searchParams.get("year") || String(now.getFullYear()), 10) ||
+      now.getFullYear();
+    const month =
+      parseInt(
+        url.searchParams.get("month") || String(now.getMonth() + 1),
+        10,
+      ) || now.getMonth() + 1;
 
     const mPrefix = `${year}-${String(month).padStart(2, "0")}`;
     const startDate = `${mPrefix}-01`;
     const lastDay = new Date(year, month, 0).getDate();
     const endDate = `${mPrefix}-${String(lastDay).padStart(2, "0")}`;
 
-    const query = `
+    // Período del mes inmediatamente anterior para comparativa histórica (MoM)
+    const prevYear = month === 1 ? year - 1 : year;
+    const prevMonth = month === 1 ? 12 : month - 1;
+    const prevPrefix = `${prevYear}-${String(prevMonth).padStart(2, "0")}`;
+    const prevStartDate = `${prevPrefix}-01`;
+    const prevLastDay = new Date(prevYear, prevMonth, 0).getDate();
+    const prevEndDate = `${prevPrefix}-${String(prevLastDay).padStart(2, "0")}`;
+
+    let query = `
       SELECT b.*,
              c.name AS category_name, c.icon AS category_icon, c.color AS category_color,
              COALESCE((
@@ -38,23 +53,51 @@ export async function handleBudgets(
                FROM transactions t
                WHERE t.category_id = b.category_id
                  AND t.type = 'expense'
+                 AND t.currency = b.currency
                  AND (t.user_id = ? OR EXISTS (
                    SELECT 1 FROM shared_members sm
                    WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
                  ))
                  AND t.date BETWEEN ? AND ?
-             ), 0) AS spent_amount_cents
+             ), 0) AS spent_amount_cents,
+             COALESCE((
+               SELECT SUM(t.amount_cents)
+               FROM transactions t
+               WHERE t.category_id = b.category_id
+                 AND t.type = 'expense'
+                 AND t.currency = b.currency
+                 AND (t.user_id = ? OR EXISTS (
+                   SELECT 1 FROM shared_members sm
+                   WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
+                 ))
+                 AND t.date BETWEEN ? AND ?
+             ), 0) AS prev_spent_amount_cents
       FROM budgets b
       JOIN categories c ON b.category_id = c.id
-      WHERE b.user_id = ? AND b.currency = ?
-      ORDER BY b.amount_cents DESC
+      WHERE b.user_id = ?
     `;
 
-    const rows = (
-      await env.DB.prepare(query)
-        .bind(userId, userId, startDate, endDate, userId, currency)
-        .all()
-    ).results;
+    const bindParams: any[] = [
+      userId,
+      userId,
+      startDate,
+      endDate,
+      userId,
+      userId,
+      prevStartDate,
+      prevEndDate,
+      userId,
+    ];
+
+    if (currencyFilter) {
+      query += " AND b.currency = ?";
+      bindParams.push(currencyFilter);
+    }
+
+    query += " ORDER BY b.amount_cents DESC";
+
+    const rows = (await env.DB.prepare(query).bind(...bindParams).all())
+      .results;
 
     return success(rows.map(toCamelCaseBudget));
   }
@@ -69,9 +112,9 @@ export async function handleBudgets(
     if (!categoryId) return error("La categoría es obligatoria", 400);
 
     const category = await env.DB.prepare(
-      "SELECT id FROM categories WHERE id = ?",
+      "SELECT id FROM categories WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
     )
-      .bind(categoryId)
+      .bind(categoryId, userId)
       .first();
     if (!category) return error("Categoría no encontrada", 404);
 
@@ -119,4 +162,3 @@ export async function handleBudgets(
 
   return error("Ruta de presupuestos no encontrada", 404);
 }
-

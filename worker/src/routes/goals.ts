@@ -9,7 +9,13 @@ import {
   sanitizeDate,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership, verifyGoalOwnership } from "../lib/rls";
+import {
+  verifyAccountOwnership,
+  verifyAccountWriteAccess,
+  verifyGoalOwnership,
+  verifyGoalWriteAccess,
+  logSharedAudit,
+} from "../lib/rls";
 import {
   toCamelCaseGoal,
   toCamelCaseTransaction,
@@ -78,9 +84,7 @@ export async function handleGoals(
     const icon = sanitizeIcon(body.icon, "piggy-bank");
     const color = sanitizeColor(body.color, "#e23d28");
     const validStatuses = ["active", "completed", "paused"];
-    const status = validStatuses.includes(body.status)
-      ? body.status
-      : "active";
+    const status = validStatuses.includes(body.status) ? body.status : "active";
 
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const targetAmountCents =
@@ -147,8 +151,13 @@ export async function handleGoals(
     const amount = sanitizeAmount(body.amount, false, false);
     if (amount === null) return error("Monto de aporte inválido", 400);
 
-    const hasGoalAccess = await verifyGoalOwnership(env.DB, goalId, userId);
-    if (!hasGoalAccess) return error("Meta no encontrada", 404);
+    const hasGoalAccess = await verifyGoalWriteAccess(env.DB, goalId, userId);
+    if (!hasGoalAccess) {
+      return error(
+        "Acceso denegado: no tienes permisos de edición sobre esta meta",
+        403,
+      );
+    }
 
     const goal = await env.DB.prepare(
       "SELECT * FROM savings_goals WHERE id = ?",
@@ -167,15 +176,15 @@ export async function handleGoals(
     let effectiveDesc = `Ingreso directo a meta: ${goal.name}`;
 
     if (!isDirectIncome) {
-      // ── RLS: Verificar que la cuenta origen pertenezca o sea compartida con el usuario
-      const ownsAccount = await verifyAccountOwnership(
+      // ── RLS: Verificar que la cuenta origen pertenezca o sea compartida con permisos de edición
+      const ownsAccount = await verifyAccountWriteAccess(
         env.DB,
         rawAccountId,
         userId,
       );
       if (!ownsAccount) {
         return error(
-          "Acceso denegado: la cuenta seleccionada no te pertenece",
+          "Acceso denegado: la cuenta seleccionada no te pertenece o es de solo lectura",
           403,
         );
       }
@@ -234,6 +243,15 @@ export async function handleGoals(
       .bind(txId, userId)
       .first();
 
+    await logSharedAudit(env.DB, {
+      resourceType: "goal",
+      resourceId: goalId,
+      userId,
+      userName: userDisplayName,
+      action: "goal_contribute",
+      detail: `Aportó ${goal.currency} ${amount}`,
+    });
+
     return success({
       goal: enrichedGoal,
       transaction: toCamelCaseTransaction(createdTx),
@@ -255,8 +273,13 @@ export async function handleGoals(
     const amount = sanitizeAmount(body.amount, false, false);
     if (amount === null) return error("Monto de retiro inválido", 400);
 
-    const hasGoalAccess = await verifyGoalOwnership(env.DB, goalId, userId);
-    if (!hasGoalAccess) return error("Meta no encontrada", 404);
+    const hasGoalAccess = await verifyGoalWriteAccess(env.DB, goalId, userId);
+    if (!hasGoalAccess) {
+      return error(
+        "Acceso denegado: no tienes permisos de edición sobre esta meta",
+        403,
+      );
+    }
 
     const goal = await env.DB.prepare(
       "SELECT * FROM savings_goals WHERE id = ?",
@@ -265,15 +288,15 @@ export async function handleGoals(
       .first();
     if (!goal) return error("Meta no encontrada", 404);
 
-    // ── RLS: Verificar que la cuenta destino pertenezca o sea compartida con el usuario
-    const ownsAccount = await verifyAccountOwnership(
+    // ── RLS: Verificar que la cuenta destino pertenezca o sea compartida con permisos de edición
+    const ownsAccount = await verifyAccountWriteAccess(
       env.DB,
       accountId,
       userId,
     );
     if (!ownsAccount) {
       return error(
-        "Acceso denegado: la cuenta seleccionada no te pertenece",
+        "Acceso denegado: la cuenta seleccionada no te pertenece o es de solo lectura",
         403,
       );
     }
@@ -322,6 +345,15 @@ export async function handleGoals(
       .bind(txId, userId)
       .first();
 
+    await logSharedAudit(env.DB, {
+      resourceType: "goal",
+      resourceId: goalId,
+      userId,
+      userName: userDisplayName,
+      action: "goal_withdraw",
+      detail: `Retiró ${goal.currency} ${amount}`,
+    });
+
     return success({
       goal: enrichedGoal,
       transaction: toCamelCaseTransaction(createdTx),
@@ -356,8 +388,13 @@ export async function handleGoals(
 
   if (path.startsWith("/goals/") && method === "PATCH") {
     const id = sanitizeIdentifier(path.split("/")[2]);
-    const hasAccess = await verifyGoalOwnership(env.DB, id, userId);
-    if (!hasAccess) return error("Meta no encontrada", 404);
+    const hasAccess = await verifyGoalWriteAccess(env.DB, id, userId);
+    if (!hasAccess) {
+      return error(
+        "Meta no encontrada o sin permisos de edición (solo lectura)",
+        403,
+      );
+    }
 
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
@@ -420,6 +457,17 @@ export async function handleGoals(
       )
         .bind(...values)
         .run();
+
+      await logSharedAudit(env.DB, {
+        resourceType: "goal",
+        resourceId: id,
+        userId,
+        userName: userDisplayName,
+        action: "goal_updated",
+        detail: body.name
+          ? `Actualizó meta "${sanitizeText(body.name, 80)}"`
+          : "Actualizó meta",
+      });
     }
 
     const updated = await env.DB.prepare(
@@ -448,6 +496,9 @@ export async function handleGoals(
         "DELETE FROM share_invites WHERE resource_type = 'goal' AND resource_id = ? AND owner_id = ?",
       ).bind(id, userId),
       env.DB.prepare(
+        "DELETE FROM shared_audit_logs WHERE resource_type = 'goal' AND resource_id = ?",
+      ).bind(id),
+      env.DB.prepare(
         "DELETE FROM savings_goals WHERE id = ? AND user_id = ?",
       ).bind(id, userId),
     ]);
@@ -456,4 +507,3 @@ export async function handleGoals(
 
   return error("Ruta no encontrada", 404);
 }
-

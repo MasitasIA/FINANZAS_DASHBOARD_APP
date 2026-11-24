@@ -75,4 +75,5 @@ export {
   useCreateShareInvite,
   useJoinSharedResource,
   useLeaveSharedResource,
+  useSharedAuditLogs,
 } from "./useShare";

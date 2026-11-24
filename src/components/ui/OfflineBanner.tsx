@@ -12,17 +12,33 @@ import * as Network from "expo-network";
 import { useQueryClient } from "@tanstack/react-query";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { useOfflineQueueStore } from "@/store/offline-queue.store";
+import { transactionsService } from "@/services/transactions.service";
 import { Typography } from "./Typography";
 
 export function OfflineBanner() {
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const pendingTransactions = useOfflineQueueStore(
+    (s) => s.pendingTransactions,
+  );
+  const isSyncing = useOfflineQueueStore((s) => s.isSyncing);
 
   const [isOffline, setIsOffline] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [lastCheckedText, setLastCheckedText] = useState<string | null>(null);
+
+  const syncPendingQueue = useCallback(async () => {
+    if (useOfflineQueueStore.getState().pendingTransactions.length === 0) {
+      return;
+    }
+    const { syncedCount } = await transactionsService.flushOfflineQueue();
+    if (syncedCount > 0) {
+      void queryClient.invalidateQueries();
+    }
+  }, [queryClient]);
 
   const checkState = useCallback(
     async (manual = false) => {
@@ -38,10 +54,15 @@ export function OfflineBanner() {
           }
           if (prevOffline && !offline) {
             setPanelOpen(false);
+            void syncPendingQueue();
             void queryClient.invalidateQueries();
           }
           return offline;
         });
+
+        if (!offline) {
+          void syncPendingQueue();
+        }
 
         if (manual) {
           const nowStr = new Date().toLocaleTimeString("es-AR", {
@@ -65,7 +86,7 @@ export function OfflineBanner() {
         if (manual) setChecking(false);
       }
     },
-    [queryClient],
+    [queryClient, syncPendingQueue],
   );
 
   useEffect(() => {
@@ -77,6 +98,7 @@ export function OfflineBanner() {
       const handleOnline = () => {
         setIsOffline(false);
         setPanelOpen(false);
+        void syncPendingQueue();
         void queryClient.invalidateQueries();
       };
       const handleOffline = () => {
@@ -100,13 +122,13 @@ export function OfflineBanner() {
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [checkState, queryClient]);
+  }, [checkState, queryClient, syncPendingQueue]);
 
-  if (!isOffline) return null;
+  if (!isOffline && pendingTransactions.length === 0) return null;
 
   return (
     <>
-      {/* Barra superior dentro del Safe Area que abre el Panel de Sin Conexión */}
+      {/* Barra superior dentro del Safe Area que abre el Panel de Sin Conexión / Sincronización */}
       <Pressable
         onPress={() => setPanelOpen(true)}
         style={{ paddingTop: Math.max(insets.top, 8) + 4, paddingBottom: 8 }}
@@ -114,7 +136,7 @@ export function OfflineBanner() {
       >
         <View className="flex-row items-center gap-2 flex-1 mr-2">
           <MaterialCommunityIcons
-            name="cloud-off-outline"
+            name={isOffline ? "cloud-off-outline" : "cloud-sync-outline"}
             size={17}
             color="#ffffff"
           />
@@ -122,7 +144,11 @@ export function OfflineBanner() {
             numberOfLines={1}
             className="text-white text-xs font-bold flex-1"
           >
-            Sin conexión a internet • Modo lectura activo
+            {isOffline
+              ? `Sin conexión${pendingTransactions.length > 0 ? ` • ${pendingTransactions.length} en cola para sincronizar` : " • Cola offline activa"}`
+              : isSyncing
+                ? `Sincronizando ${pendingTransactions.length} movimiento(s)...`
+                : `${pendingTransactions.length} movimiento(s) pendientes de sincronizar`}
           </Typography>
         </View>
         <View className="px-2.5 py-0.5 rounded-full bg-black/20">
@@ -209,13 +235,14 @@ export function OfflineBanner() {
 
               <View className="flex-row items-center gap-2.5">
                 <MaterialCommunityIcons
-                  name="clock-alert-outline"
+                  name="cloud-upload-outline"
                   size={17}
-                  color={colors.warning[500]}
+                  color={colors.primary[500]}
                 />
-                <Typography className="text-xs text-text-secondary flex-1">
-                  Crear movimientos o sincronizar con la nube requiere recuperar
-                  señal
+                <Typography className="text-xs text-text-primary flex-1">
+                  Los movimientos nuevos se guardan en la cola local y se
+                  sincronizan automáticamente al volver la señal (
+                  {pendingTransactions.length} en cola)
                 </Typography>
               </View>
             </View>

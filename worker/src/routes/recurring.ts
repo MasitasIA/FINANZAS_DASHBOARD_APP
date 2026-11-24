@@ -12,12 +12,119 @@ import {
   sanitizeAccentTheme,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership } from "../lib/rls";
+import { verifyAccountOwnership, verifyAccountWriteAccess } from "../lib/rls";
 import {
   toCamelCaseRecurringExpense,
   computeNextDueDate,
 } from "../lib/formatters";
-import type { Env, AuthenticatedUser } from "../types";
+import type { Env, AuthenticatedUser, D1DatabaseType } from "../types";
+
+/**
+ * Ejecuta automáticamente todos los gastos e ingresos recurrentes fijos vencidos
+ * de todos los usuarios (usado por Cloudflare Cron Triggers cuando la app está cerrada).
+ * Utiliza una clave de idempotencia determinística `rec-${id}-${due_date}` para
+ * garantizar que nunca se duplique un cobro si el cliente y el cron corren al mismo tiempo.
+ */
+export async function processAllDueFixedRecurring(
+  db: D1DatabaseType,
+  todayStr?: string,
+): Promise<number> {
+  const localDate = todayStr || new Date().toISOString().slice(0, 10);
+  const dueRows = await db
+    .prepare(
+      `SELECT r.*
+       FROM recurring_expenses r
+       INNER JOIN accounts a ON r.account_id = a.id
+       WHERE r.is_active = 1 AND r.is_variable = 0 AND r.due_date <= ?
+       ORDER BY r.due_date ASC`,
+    )
+    .bind(localDate)
+    .all();
+
+  const items = (dueRows.results || []) as any[];
+  let appliedCount = 0;
+
+  for (const row of items) {
+    const userId = String(row.user_id);
+    const canWrite = await verifyAccountWriteAccess(db, row.account_id, userId);
+    if (!canWrite) continue;
+
+    const idempotencyKey = `rec-${row.id}-${row.due_date}`;
+    const existingTx = await db
+      .prepare(
+        "SELECT id FROM transactions WHERE user_id = ? AND idempotency_key = ?",
+      )
+      .bind(userId, idempotencyKey)
+      .first();
+
+    const nextDueDate = computeNextDueDate(
+      String(row.due_date || localDate),
+      Number(row.due_day || 1),
+      String(row.frequency || "monthly"),
+      localDate,
+    );
+
+    if (existingTx) {
+      // Ya se procesó este ciclo, solo asegurar que due_date avance
+      await db
+        .prepare(
+          `UPDATE recurring_expenses
+           SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(localDate, nextDueDate, row.id, userId)
+        .run();
+      continue;
+    }
+
+    const itemType = row.type === "income" ? "income" : "expense";
+    const defaultCategory =
+      itemType === "income" ? "cat-salary" : "cat-services";
+    const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    const amountCents =
+      row.amount_cents != null
+        ? Math.round(Number(row.amount_cents))
+        : Math.round(Number(row.amount) * 100);
+    const amount = amountCents / 100;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO transactions (id, user_id, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          txId,
+          userId,
+          row.account_id,
+          row.category_id || defaultCategory,
+          itemType,
+          amount,
+          amountCents,
+          row.currency || "ARS",
+          sanitizeText(
+            `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
+            160,
+          ),
+          itemType === "income"
+            ? "Acreditación automática (monto fijo)"
+            : "Descuento automático (monto fijo)",
+          localDate,
+          idempotencyKey,
+        ),
+      db
+        .prepare(
+          `UPDATE recurring_expenses
+           SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(localDate, nextDueDate, row.id, userId),
+    ]);
+    appliedCount++;
+  }
+
+  return appliedCount;
+}
 
 export async function handleRecurring(
   request: Request,
@@ -97,35 +204,52 @@ export async function handleRecurring(
           row.amount_cents != null
             ? row.amount_cents
             : Math.round(Number(row.amount) * 100);
+        const idempotencyKey = `rec-${row.id}-${row.due_date}`;
+        const existingTx = await env.DB.prepare(
+          "SELECT id FROM transactions WHERE user_id = ? AND idempotency_key = ?",
+        )
+          .bind(userId, idempotencyKey)
+          .first();
 
-        await env.DB.batch([
-          env.DB.prepare(
-            `INSERT INTO transactions (id, user_id, account_id, category_id, type, amount, amount_cents, currency, description, note, date)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          ).bind(
-            txId,
-            userId,
-            row.account_id,
-            row.category_id || defaultCategory,
-            itemType,
-            row.amount,
-            amountCents,
-            row.currency || "ARS",
-            sanitizeText(
-              `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
-              160,
+        if (!existingTx) {
+          await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO transactions (id, user_id, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).bind(
+              txId,
+              userId,
+              row.account_id,
+              row.category_id || defaultCategory,
+              itemType,
+              row.amount,
+              amountCents,
+              row.currency || "ARS",
+              sanitizeText(
+                `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
+                160,
+              ),
+              itemType === "income"
+                ? "Acreditación automática (monto fijo)"
+                : "Descuento automático (monto fijo)",
+              localDate,
+              idempotencyKey,
             ),
-            itemType === "income"
-              ? "Acreditación automática (monto fijo)"
-              : "Descuento automático (monto fijo)",
-            localDate,
-          ),
-          env.DB.prepare(
+            env.DB.prepare(
+              `UPDATE recurring_expenses
+               SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+               WHERE id = ? AND user_id = ?`,
+            ).bind(localDate, nextDueDate, row.id, userId),
+          ]);
+        } else {
+          await env.DB.prepare(
             `UPDATE recurring_expenses
              SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
              WHERE id = ? AND user_id = ?`,
-          ).bind(localDate, nextDueDate, row.id, userId),
-        ]);
+          )
+            .bind(localDate, nextDueDate, row.id, userId)
+            .run();
+        }
 
         appliedFixed.push(
           toCamelCaseRecurringExpense({

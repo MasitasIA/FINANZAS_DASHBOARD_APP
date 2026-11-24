@@ -79,6 +79,11 @@ CREATE TABLE IF NOT EXISTS transactions (
   installment_id TEXT,
   installment_number INTEGER,
   installments_total INTEGER,
+  statement_id  TEXT,
+  idempotency_key TEXT,
+  category_name_snapshot TEXT,
+  category_icon_snapshot TEXT,
+  category_color_snapshot TEXT,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -88,6 +93,7 @@ CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_date    ON transactions(date DESC);
 CREATE INDEX IF NOT EXISTS idx_transactions_type    ON transactions(type);
 CREATE INDEX IF NOT EXISTS idx_transactions_goal    ON transactions(goal_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency ON transactions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 
 -- ── Metas de ahorro ───────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS savings_goals (
@@ -176,6 +182,24 @@ CREATE TABLE IF NOT EXISTS credit_card_statements (
 CREATE INDEX IF NOT EXISTS idx_statements_account ON credit_card_statements(account_id, closing_date DESC);
 CREATE INDEX IF NOT EXISTS idx_statements_user    ON credit_card_statements(user_id, status);
 
+-- ── Tarjetas de Crédito: Historial Individual de Pagos de Resumen ────────────
+CREATE TABLE IF NOT EXISTS statement_payments (
+  id              TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  statement_id    TEXT    NOT NULL REFERENCES credit_card_statements(id) ON DELETE CASCADE,
+  account_id      TEXT    NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  from_account_id TEXT    NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  transaction_id  TEXT    REFERENCES transactions(id) ON DELETE SET NULL,
+  user_id         TEXT    NOT NULL,
+  author_name     TEXT,
+  amount_cents    INTEGER NOT NULL CHECK (amount_cents > 0),
+  currency        TEXT    NOT NULL DEFAULT 'ARS',
+  date            TEXT    NOT NULL DEFAULT (date('now')),
+  note            TEXT,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_statement_payments_stmt ON statement_payments(statement_id, date DESC);
+
 -- ── Presupuestos Mensuales por Categoría ──────────────────────────────────────
 CREATE TABLE IF NOT EXISTS budgets (
   id           TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
@@ -204,7 +228,7 @@ CREATE TABLE IF NOT EXISTS user_settings (
   updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- ── Cuentas y Metas Compartidas (Miembros e Invitaciones) ─────────────────────
+-- ── Cuentas y Metas Compartidas (Miembros, Invitaciones y Auditoría) ──────────
 CREATE TABLE IF NOT EXISTS shared_members (
   id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
   resource_type TEXT NOT NULL CHECK (resource_type IN ('account', 'goal')),
@@ -212,7 +236,7 @@ CREATE TABLE IF NOT EXISTS shared_members (
   owner_id      TEXT NOT NULL,
   user_id       TEXT NOT NULL,
   display_name  TEXT NOT NULL DEFAULT 'Usuario',
-  role          TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'editor')),
+  role          TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'editor', 'viewer')),
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(resource_type, resource_id, user_id)
 );
@@ -226,11 +250,25 @@ CREATE TABLE IF NOT EXISTS share_invites (
   resource_id   TEXT NOT NULL,
   owner_id      TEXT NOT NULL,
   owner_name    TEXT NOT NULL DEFAULT 'Propietario',
+  role          TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('editor', 'viewer')),
   expires_at    TEXT NOT NULL,
   created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_share_invites_resource ON share_invites(resource_type, resource_id);
+
+CREATE TABLE IF NOT EXISTS shared_audit_logs (
+  id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  resource_type TEXT NOT NULL CHECK (resource_type IN ('account', 'goal')),
+  resource_id   TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  user_name     TEXT NOT NULL DEFAULT 'Usuario',
+  action        TEXT NOT NULL,
+  detail        TEXT NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_shared_audit_resource ON shared_audit_logs(resource_type, resource_id, created_at DESC);
 
 -- ── Cuenta técnica del sistema para ingresos directos a metas ─────────────────
 INSERT OR IGNORE INTO accounts (id, user_id, name, type, currency, balance, color, icon)

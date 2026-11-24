@@ -1,6 +1,11 @@
 import { error, success } from "../lib/response";
 import { sanitizeIdentifier, parseSafeJsonBody } from "../lib/sanitize";
 import { generateShareInviteCode } from "../lib/formatters";
+import {
+  verifyAccountOwnership,
+  verifyGoalOwnership,
+  logSharedAudit,
+} from "../lib/rls";
 import type { Env, AuthenticatedUser } from "../types";
 
 export async function handleShare(
@@ -13,7 +18,45 @@ export async function handleShare(
   const method = request.method;
   const { userId, displayName: userDisplayName } = user;
 
-  // ─── CUENTAS Y METAS COMPARTIDAS (Códigos de Invitación UNPO-XXXX) ─────
+  // ─── GET /share/audit?resourceType=account|goal&resourceId=... ──────────
+  if (path === "/share/audit" && method === "GET") {
+    const resourceType =
+      url.searchParams.get("resourceType") === "goal" ? "goal" : "account";
+    const resourceId = sanitizeIdentifier(url.searchParams.get("resourceId"));
+    if (!resourceId) return error("ID de recurso inválido", 400);
+
+    const hasAccess =
+      resourceType === "goal"
+        ? await verifyGoalOwnership(env.DB, resourceId, userId)
+        : await verifyAccountOwnership(env.DB, resourceId, userId);
+
+    if (!hasAccess) return error("Acceso denegado", 403);
+
+    const rows = (
+      await env.DB.prepare(
+        `SELECT * FROM shared_audit_logs
+         WHERE resource_type = ? AND resource_id = ?
+         ORDER BY created_at DESC LIMIT 50`,
+      )
+        .bind(resourceType, resourceId)
+        .all()
+    ).results as any[];
+
+    return success(
+      rows.map((r) => ({
+        id: r.id,
+        resourceType: r.resource_type,
+        resourceId: r.resource_id,
+        userId: r.user_id,
+        userName: r.user_name,
+        action: r.action,
+        detail: r.detail,
+        createdAt: r.created_at,
+      })),
+    );
+  }
+
+  // ─── POST /share/invite (Generar código UNPO-XXXX de un solo uso) ───────
   if (path === "/share/invite" && method === "POST") {
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
@@ -22,6 +65,7 @@ export async function handleShare(
     const resourceType =
       body.resourceType === "goal" ? "goal" : "account";
     const resourceId = sanitizeIdentifier(body.resourceId);
+    const inviteRole = body.role === "viewer" ? "viewer" : "editor";
     if (!resourceId) return error("ID de recurso inválido", 400);
 
     const tableName =
@@ -39,7 +83,7 @@ export async function handleShare(
       );
     }
 
-    // Limpiar invitaciones vencidas de este recurso y reutilizar si ya hay una activa
+    // Limpiar invitaciones vencidas
     const nowIso = new Date().toISOString();
     await env.DB.prepare(
       "DELETE FROM share_invites WHERE resource_type = ? AND resource_id = ? AND expires_at <= ?",
@@ -47,29 +91,14 @@ export async function handleShare(
       .bind(resourceType, resourceId, nowIso)
       .run();
 
-    const existingInvite = await env.DB.prepare(
-      "SELECT code, expires_at FROM share_invites WHERE resource_type = ? AND resource_id = ? AND owner_id = ? AND expires_at > ? LIMIT 1",
-    )
-      .bind(resourceType, resourceId, userId, nowIso)
-      .first();
-
-    if (existingInvite) {
-      return success({
-        code: String(existingInvite.code),
-        resourceType,
-        resourceId,
-        expiresAt: String(existingInvite.expires_at),
-      });
-    }
-
     const code = generateShareInviteCode();
     const expiresAt = new Date(
       Date.now() + 24 * 60 * 60 * 1000,
     ).toISOString();
 
     await env.DB.prepare(
-      `INSERT OR REPLACE INTO share_invites (code, resource_type, resource_id, owner_id, owner_name, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO share_invites (code, resource_type, resource_id, owner_id, owner_name, role, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         code,
@@ -77,21 +106,33 @@ export async function handleShare(
         resourceId,
         userId,
         userDisplayName,
+        inviteRole,
         expiresAt,
       )
       .run();
+
+    await logSharedAudit(env.DB, {
+      resourceType,
+      resourceId,
+      userId,
+      userName: userDisplayName,
+      action: "create_invite",
+      detail: `Generó código de invitación (${inviteRole === "viewer" ? "Solo lectura" : "Editor"})`,
+    });
 
     return success(
       {
         code,
         resourceType,
         resourceId,
+        role: inviteRole,
         expiresAt,
       },
       201,
     );
   }
 
+  // ─── POST /share/join (Consumir código de un solo uso) ─────────────────
   if (path === "/share/join" && method === "POST") {
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
@@ -121,6 +162,9 @@ export async function handleShare(
 
     const nowIso = new Date().toISOString();
     if (String(invite.expires_at) <= nowIso) {
+      await env.DB.prepare("DELETE FROM share_invites WHERE code = ?")
+        .bind(normalizedCode)
+        .run();
       return error(
         "El código de invitación ha expirado. Pídele uno nuevo al propietario.",
         410,
@@ -132,6 +176,7 @@ export async function handleShare(
     const resourceId = String(invite.resource_id);
     const ownerId = String(invite.owner_id);
     const ownerName = String(invite.owner_name || "Propietario");
+    const memberRole = invite.role === "viewer" ? "viewer" : "editor";
 
     if (ownerId === userId) {
       return error("Ya eres el propietario de este recurso", 400);
@@ -146,12 +191,16 @@ export async function handleShare(
       .first();
 
     if (!resourceRow) {
+      await env.DB.prepare("DELETE FROM share_invites WHERE code = ?")
+        .bind(normalizedCode)
+        .run();
       return error("La cuenta o meta compartida ya no existe", 404);
     }
 
     const ownerMemberId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const editorMemberId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
+    // Consumir el código de invitación (DELETE) en la misma transacción atómica que el alta de miembro
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO shared_members (id, resource_type, resource_id, owner_id, user_id, display_name, role)
@@ -169,9 +218,10 @@ export async function handleShare(
       ),
       env.DB.prepare(
         `INSERT INTO shared_members (id, resource_type, resource_id, owner_id, user_id, display_name, role)
-         VALUES (?, ?, ?, ?, ?, ?, 'editor')
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(resource_type, resource_id, user_id) DO UPDATE SET
-           display_name = excluded.display_name`,
+           display_name = excluded.display_name,
+           role = excluded.role`,
       ).bind(
         editorMemberId,
         resourceType,
@@ -179,16 +229,31 @@ export async function handleShare(
         ownerId,
         userId,
         userDisplayName,
+        memberRole,
+      ),
+      env.DB.prepare("DELETE FROM share_invites WHERE code = ?").bind(
+        normalizedCode,
       ),
     ]);
+
+    await logSharedAudit(env.DB, {
+      resourceType,
+      resourceId,
+      userId,
+      userName: userDisplayName,
+      action: "member_joined",
+      detail: `${userDisplayName} se unió con código ${normalizedCode} (${memberRole})`,
+    });
 
     return success({
       resourceType,
       resourceId,
       resourceName: String(resourceRow.name),
+      role: memberRole,
     });
   }
 
+  // ─── POST /share/leave (Revocación inmediata + invalidación de códigos) ─
   if (path === "/share/leave" && method === "POST") {
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
@@ -204,7 +269,6 @@ export async function handleShare(
     if (!resourceId) return error("ID de recurso inválido", 400);
 
     if (targetUserId !== userId) {
-      // El propietario está eliminando a un miembro
       const tableName =
         resourceType === "goal" ? "savings_goals" : "accounts";
       const isOwner = await env.DB.prepare(
@@ -213,27 +277,39 @@ export async function handleShare(
         .bind(resourceId, userId)
         .first();
       if (!isOwner) {
-        return error(
-          "Solo el propietario puede quitar miembros",
-          403,
-        );
+        return error("Solo el propietario puede quitar miembros", 403);
       }
     }
 
-    await env.DB.prepare(
-      "DELETE FROM shared_members WHERE resource_type = ? AND resource_id = ? AND user_id = ? AND role != 'owner'",
-    )
-      .bind(resourceType, resourceId, targetUserId)
-      .run();
+    // Revocar membresía e invalidar cualquier código de invitación activo del recurso para impedir reingreso
+    await env.DB.batch([
+      env.DB.prepare(
+        "DELETE FROM shared_members WHERE resource_type = ? AND resource_id = ? AND user_id = ? AND role != 'owner'",
+      ).bind(resourceType, resourceId, targetUserId),
+      env.DB.prepare(
+        "DELETE FROM share_invites WHERE resource_type = ? AND resource_id = ?",
+      ).bind(resourceType, resourceId),
+    ]);
 
-    // Si ya no quedan editores invitados, limpiar también la fila del owner para que vuelva a ser privada
-    const remainingEditors = await env.DB.prepare(
-      "SELECT COUNT(*) as count FROM shared_members WHERE resource_type = ? AND resource_id = ? AND role = 'editor'",
+    await logSharedAudit(env.DB, {
+      resourceType,
+      resourceId,
+      userId,
+      userName: userDisplayName,
+      action: targetUserId === userId ? "member_left" : "member_revoked",
+      detail:
+        targetUserId === userId
+          ? `${userDisplayName} abandonó el recurso compartido`
+          : `${userDisplayName} revocó el acceso del miembro ${targetUserId}`,
+    });
+
+    const remainingMembers = await env.DB.prepare(
+      "SELECT COUNT(*) as count FROM shared_members WHERE resource_type = ? AND resource_id = ? AND role != 'owner'",
     )
       .bind(resourceType, resourceId)
       .first();
 
-    if (!remainingEditors || Number(remainingEditors.count || 0) === 0) {
+    if (!remainingMembers || Number(remainingMembers.count || 0) === 0) {
       await env.DB.prepare(
         "DELETE FROM shared_members WHERE resource_type = ? AND resource_id = ?",
       )
@@ -246,4 +322,3 @@ export async function handleShare(
 
   return error("Ruta no encontrada", 404);
 }
-

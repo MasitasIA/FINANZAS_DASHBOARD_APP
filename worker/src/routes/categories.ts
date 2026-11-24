@@ -167,11 +167,23 @@ export async function handleCategories(
     const fallbackCategoryId =
       existing.type === "income" ? "cat-other-inc" : "cat-other-exp";
 
-    // Reasignar transacciones y gastos automáticos a 'Otros' antes de borrar para preservar integridad referencial
+    // Guardar snapshot histórico (nombre, icono y color original) en las transacciones antes de reasignar a 'Otros'
     await env.DB.batch([
       env.DB.prepare(
-        "UPDATE transactions SET category_id = ? WHERE category_id = ? AND user_id = ?",
-      ).bind(fallbackCategoryId, id, userId),
+        `UPDATE transactions
+         SET category_name_snapshot  = COALESCE(category_name_snapshot, ?),
+             category_icon_snapshot  = COALESCE(category_icon_snapshot, ?),
+             category_color_snapshot = COALESCE(category_color_snapshot, ?),
+             category_id             = ?
+         WHERE category_id = ? AND user_id = ?`,
+      ).bind(
+        String(existing.name),
+        String(existing.icon),
+        String(existing.color),
+        fallbackCategoryId,
+        id,
+        userId,
+      ),
       env.DB.prepare(
         "UPDATE recurring_expenses SET category_id = ? WHERE category_id = ? AND user_id = ?",
       ).bind(fallbackCategoryId, id, userId),

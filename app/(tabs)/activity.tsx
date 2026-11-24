@@ -822,6 +822,12 @@ export default function LatestActivityScreen() {
 
                     {group.items.map((tx) => {
                       const cat = categoryMap[tx.categoryId];
+                      const catDisplayName =
+                        tx.categoryNameSnapshot || cat?.name;
+                      const catDisplayColor =
+                        tx.categoryColorSnapshot || cat?.color;
+                      const catDisplayIcon =
+                        tx.categoryIconSnapshot || cat?.icon;
                       const originAcc = accountMap[tx.accountId];
                       const destAcc = tx.toAccountId
                         ? accountMap[tx.toAccountId]
@@ -829,13 +835,13 @@ export default function LatestActivityScreen() {
                       const isIncome = tx.type === "income";
                       const isTransfer = tx.type === "transfer";
                       const badgeColor =
-                        cat?.color ||
+                        catDisplayColor ||
                         (isIncome
                           ? "#17b26a"
                           : isTransfer
                             ? colors.primary[500]
                             : "#f04438");
-                      const iconName = (cat?.icon ||
+                      const iconName = (catDisplayIcon ||
                         (isIncome
                           ? "arrow-up-circle-outline"
                           : isTransfer
@@ -865,7 +871,9 @@ export default function LatestActivityScreen() {
                                   numberOfLines={1}
                                   className="text-sm font-bold text-text-primary"
                                 >
-                                  {tx.description || cat?.name || "Movimiento"}
+                                  {tx.description ||
+                                    catDisplayName ||
+                                    "Movimiento"}
                                 </Typography>
 
                                 <View className="flex-row items-center flex-wrap gap-1.5">
@@ -939,13 +947,13 @@ export default function LatestActivityScreen() {
                                 {isIncome ? "+" : isTransfer ? "" : "-"}
                                 {formatAmount(tx.amount, tx.currency)}
                               </Typography>
-                              {cat?.name && (
+                              {catDisplayName && (
                                 <Typography
                                   variant="caption"
                                   muted
                                   className="text-[10px]"
                                 >
-                                  {cat.name}
+                                  {catDisplayName}
                                 </Typography>
                               )}
                             </View>
@@ -1097,7 +1105,9 @@ export default function LatestActivityScreen() {
                         Categoría
                       </Typography>
                       <Typography className="text-xs font-semibold text-text-primary">
-                        {categoryMap[selectedTx.categoryId]?.name ?? "General"}
+                        {selectedTx.categoryNameSnapshot ??
+                          categoryMap[selectedTx.categoryId]?.name ??
+                          "General"}
                       </Typography>
                     </View>
 

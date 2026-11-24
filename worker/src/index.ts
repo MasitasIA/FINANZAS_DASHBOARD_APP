@@ -13,7 +13,7 @@ import {
   USER_WRITE_LIMIT_PER_MIN,
 } from "./lib/rate-limit";
 import { verifyFirebaseIdToken } from "./lib/auth";
-import { claimLegacyDataIfAny } from "./lib/rls";
+import { claimLegacyDataIfAny, ensureSharedSchema } from "./lib/rls";
 
 import { handleAccounts } from "./routes/accounts";
 import { handleCategories } from "./routes/categories";
@@ -22,7 +22,7 @@ import { handleGoals } from "./routes/goals";
 import { handleShare } from "./routes/share";
 import { handleReports } from "./routes/reports";
 import { handleUserSettings } from "./routes/user-settings";
-import { handleRecurring } from "./routes/recurring";
+import { handleRecurring, processAllDueFixedRecurring } from "./routes/recurring";
 import { handleSystemStats } from "./routes/system-stats";
 import { handleInstallments } from "./routes/installments";
 import { handleStatements } from "./routes/statements";
@@ -156,6 +156,15 @@ export default {
       return error("Ruta no encontrada", 404);
     } catch {
       return error("Error interno al procesar la solicitud", 500);
+    }
+  },
+
+  async scheduled(_event: any, env: Env, _ctx: any): Promise<void> {
+    try {
+      await ensureSharedSchema(env.DB);
+      await processAllDueFixedRecurring(env.DB);
+    } catch {
+      // Silenciar errores en cron para no interrumpir siguientes ejecuciones
     }
   },
 };

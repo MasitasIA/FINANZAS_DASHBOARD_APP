@@ -24,6 +24,34 @@ export async function verifyAccountOwnership(
   return Boolean(row);
 }
 
+/** Verifica permiso de escritura en cuenta (propietario o miembro con rol 'owner'|'editor', excluyendo 'viewer') */
+export async function verifyAccountWriteAccess(
+  db: D1DatabaseType,
+  accountId: string,
+  userId: string,
+): Promise<boolean> {
+  if (!accountId) return false;
+  const row = await db
+    .prepare(
+      `SELECT a.id FROM accounts a
+       WHERE a.id = ?
+         AND (
+           a.user_id = ?
+           OR EXISTS (
+             SELECT 1 FROM shared_members sm
+             WHERE sm.resource_type = 'account'
+               AND sm.resource_id = a.id
+               AND sm.user_id = ?
+               AND sm.role IN ('owner', 'editor')
+           )
+         )
+       LIMIT 1`,
+    )
+    .bind(accountId, userId, userId)
+    .first();
+  return Boolean(row);
+}
+
 export async function verifyGoalOwnership(
   db: D1DatabaseType,
   goalId: string,
@@ -46,6 +74,68 @@ export async function verifyGoalOwnership(
     .bind(goalId, userId, userId)
     .first();
   return Boolean(row);
+}
+
+/** Verifica permiso de escritura en meta (propietario o miembro con rol 'owner'|'editor', excluyendo 'viewer') */
+export async function verifyGoalWriteAccess(
+  db: D1DatabaseType,
+  goalId: string,
+  userId: string,
+): Promise<boolean> {
+  if (!goalId) return false;
+  const row = await db
+    .prepare(
+      `SELECT g.id FROM savings_goals g
+       WHERE g.id = ?
+         AND (
+           g.user_id = ?
+           OR EXISTS (
+             SELECT 1 FROM shared_members sm
+             WHERE sm.resource_type = 'goal'
+               AND sm.resource_id = g.id
+               AND sm.user_id = ?
+               AND sm.role IN ('owner', 'editor')
+           )
+         )
+       LIMIT 1`,
+    )
+    .bind(goalId, userId, userId)
+    .first();
+  return Boolean(row);
+}
+
+/** Registra un evento en la bitácora de auditoría de recursos compartidos */
+export async function logSharedAudit(
+  db: D1DatabaseType,
+  params: {
+    resourceType: "account" | "goal";
+    resourceId: string;
+    userId: string;
+    userName: string;
+    action: string;
+    detail: string;
+  },
+): Promise<void> {
+  try {
+    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    await db
+      .prepare(
+        `INSERT INTO shared_audit_logs (id, resource_type, resource_id, user_id, user_name, action, detail)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        params.resourceType,
+        params.resourceId,
+        params.userId,
+        params.userName || "Usuario",
+        params.action,
+        params.detail,
+      )
+      .run();
+  } catch {
+    // No bloquear operación principal si la tabla aún se está inicializando
+  }
 }
 
 let legacyAlreadyClaimed = false;
@@ -122,7 +212,7 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       // Columna ya existe
     }
 
-    // Columnas de precisión en centavos enteros (INTEGER) y categorías por usuario
+    // Columnas de precisión en centavos enteros (INTEGER), categorías por usuario, snapshots históricos e idempotencia
     const alterStatements = [
       "ALTER TABLE categories ADD COLUMN user_id TEXT",
       "ALTER TABLE accounts ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0",
@@ -131,9 +221,15 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       "ALTER TABLE transactions ADD COLUMN installment_id TEXT",
       "ALTER TABLE transactions ADD COLUMN installment_number INTEGER",
       "ALTER TABLE transactions ADD COLUMN installments_total INTEGER",
+      "ALTER TABLE transactions ADD COLUMN idempotency_key TEXT",
+      "ALTER TABLE transactions ADD COLUMN statement_id TEXT",
+      "ALTER TABLE transactions ADD COLUMN category_name_snapshot TEXT",
+      "ALTER TABLE transactions ADD COLUMN category_icon_snapshot TEXT",
+      "ALTER TABLE transactions ADD COLUMN category_color_snapshot TEXT",
       "ALTER TABLE savings_goals ADD COLUMN target_amount_cents INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE savings_goals ADD COLUMN current_amount_cents INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE recurring_expenses ADD COLUMN amount_cents INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE share_invites ADD COLUMN role TEXT NOT NULL DEFAULT 'editor'",
     ];
 
     for (const sql of alterStatements) {
@@ -208,6 +304,45 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       ),
       db.prepare(
         `CREATE INDEX IF NOT EXISTS idx_budgets_user ON budgets(user_id, currency)`,
+      ),
+      db.prepare(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency
+         ON transactions(user_id, idempotency_key)
+         WHERE idempotency_key IS NOT NULL`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS statement_payments (
+          id              TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+          statement_id    TEXT    NOT NULL REFERENCES credit_card_statements(id) ON DELETE CASCADE,
+          account_id      TEXT    NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          from_account_id TEXT    NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          transaction_id  TEXT    REFERENCES transactions(id) ON DELETE SET NULL,
+          user_id         TEXT    NOT NULL,
+          author_name     TEXT,
+          amount_cents    INTEGER NOT NULL CHECK (amount_cents > 0),
+          currency        TEXT    NOT NULL DEFAULT 'ARS',
+          date            TEXT    NOT NULL DEFAULT (date('now')),
+          note            TEXT,
+          created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+        )`,
+      ),
+      db.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_statement_payments_stmt ON statement_payments(statement_id, date DESC)`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS shared_audit_logs (
+          id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+          resource_type TEXT NOT NULL CHECK (resource_type IN ('account', 'goal')),
+          resource_id   TEXT NOT NULL,
+          user_id       TEXT NOT NULL,
+          user_name     TEXT NOT NULL DEFAULT 'Usuario',
+          action        TEXT NOT NULL,
+          detail        TEXT NOT NULL,
+          created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        )`,
+      ),
+      db.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_shared_audit_resource ON shared_audit_logs(resource_type, resource_id, created_at DESC)`,
       ),
     ]);
 

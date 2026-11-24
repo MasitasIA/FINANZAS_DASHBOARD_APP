@@ -1064,6 +1064,47 @@ export default function AccountDetailScreen() {
                       </View>
                     </View>
 
+                    {stmt.payments && stmt.payments.length > 0 && (
+                      <View className="bg-surface-700/40 rounded-xl p-2.5 gap-1.5 border border-surface-600/40">
+                        <Typography
+                          variant="caption"
+                          muted
+                          className="text-[10px] font-bold uppercase tracking-wider"
+                        >
+                          Historial de pagos ({stmt.payments.length})
+                        </Typography>
+                        {stmt.payments.map((pay) => (
+                          <View
+                            key={pay.id}
+                            className="flex-row items-center justify-between py-1 border-b border-surface-600/30 last:border-b-0"
+                          >
+                            <View className="flex-1 mr-2">
+                              <Typography className="text-xs font-semibold text-text-primary">
+                                {pay.fromAccountName
+                                  ? `Desde ${pay.fromAccountName}`
+                                  : "Pago registrado"}
+                              </Typography>
+                              <Typography
+                                variant="caption"
+                                muted
+                                className="text-[10px]"
+                              >
+                                {formatDate(pay.date)} •{" "}
+                                {pay.paymentType === "full"
+                                  ? "Pago total"
+                                  : pay.paymentType === "minimum"
+                                    ? "Pago mínimo"
+                                    : "Pago parcial"}
+                              </Typography>
+                            </View>
+                            <Typography className="text-xs font-bold text-success-500">
+                              +{formatCurrency(pay.amount, pay.currency)}
+                            </Typography>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+
                     {!isPaid && (
                       <Button
                         title="Pagar resumen"

@@ -3,6 +3,7 @@ import type {
   ApiResponse,
   ShareInviteResponse,
   ShareJoinResponse,
+  SharedAuditLog,
   SharedResourceType,
 } from "@/types";
 
@@ -13,15 +14,18 @@ export const shareService = {
   createInvite: async (
     resourceType: SharedResourceType,
     resourceId: string,
+    role: "editor" | "viewer" = "editor",
   ): Promise<ApiResponse<ShareInviteResponse>> => {
     if (USE_MOCK)
       return (await getMock()).mockShareHandlers.createInvite(
         resourceType,
         resourceId,
+        role,
       );
     return api.post<ApiResponse<ShareInviteResponse>>("/share/invite", {
       resourceType,
       resourceId,
+      role,
     });
   },
 
@@ -46,6 +50,21 @@ export const shareService = {
       resourceId,
       targetUserId,
     });
+  },
+
+  getAuditLogs: async (
+    resourceType: SharedResourceType,
+    resourceId: string,
+  ): Promise<ApiResponse<SharedAuditLog[]>> => {
+    if (USE_MOCK)
+      return (await getMock()).mockShareHandlers.getAuditLogs(
+        resourceType,
+        resourceId,
+      );
+    const params = new URLSearchParams({ resourceType, resourceId });
+    return api.get<ApiResponse<SharedAuditLog[]>>(
+      `/share/audit?${params.toString()}`,
+    );
   },
 };
 

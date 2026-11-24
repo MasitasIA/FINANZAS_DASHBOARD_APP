@@ -1052,6 +1052,7 @@ export const mockShareHandlers = {
   async createInvite(
     resourceType: SharedResourceType,
     resourceId: string,
+    role: "editor" | "viewer" = "editor",
   ): Promise<ApiResponse<ShareInviteResponse>> {
     await delay(100);
     const code = `UNPO-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -1059,6 +1060,7 @@ export const mockShareHandlers = {
       code,
       resourceType,
       resourceId,
+      role,
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     });
   },
@@ -1078,6 +1080,7 @@ export const mockShareHandlers = {
       resourceType: "account",
       resourceId: firstAcc?.id ?? "acc-1",
       resourceName: firstAcc?.name ?? "Cuenta Compartida",
+      role: "editor",
     });
   },
 
@@ -1105,6 +1108,25 @@ export const mockShareHandlers = {
       }
     }
     return ok(null);
+  },
+
+  async getAuditLogs(
+    resourceType: SharedResourceType,
+    resourceId: string,
+  ): Promise<ApiResponse<any[]>> {
+    await delay(80);
+    return ok([
+      {
+        id: "aud-1",
+        resourceType,
+        resourceId,
+        userId: "mock-owner",
+        userName: "Tú",
+        action: "invite_created",
+        details: "Código generado (Rol: Editor)",
+        createdAt: new Date().toISOString(),
+      },
+    ]);
   },
 };
 

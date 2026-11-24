@@ -13,9 +13,11 @@ import {
   useCreateShareInvite,
   useJoinSharedResource,
   useLeaveSharedResource,
+  useSharedAuditLogs,
 } from "@/hooks/useAccounts";
 import type { SharedMember, SharedResourceType } from "@/types";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { formatRelativeDate } from "@/utils/formatters";
 
 interface JoinWithCodeModalProps {
   visible: boolean;
@@ -172,18 +174,25 @@ export function ShareResourceModal({
 }: ShareResourceModalProps) {
   const { colors } = useAppTheme();
   const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteRole, setInviteRole] = useState<"editor" | "viewer">("editor");
   const [errorMsg, setErrorMsg] = useState("");
   const { mutate: createInvite, isPending: isGenerating } =
     useCreateShareInvite();
   const { mutate: leaveResource, isPending: isLeaving } =
     useLeaveSharedResource();
+  const { data: auditData } = useSharedAuditLogs(
+    resourceType,
+    resourceId,
+    visible,
+  );
+  const auditLogs = auditData?.data ?? [];
 
   const resourceLabel = resourceType === "goal" ? "meta" : "cuenta";
 
   function handleGenerateCode() {
     setErrorMsg("");
     createInvite(
-      { resourceType, resourceId },
+      { resourceType, resourceId, role: inviteRole },
       {
         onSuccess: (res) => {
           setInviteCode(res.data.code);
@@ -319,7 +328,11 @@ export function ShareResourceModal({
                         {m.displayName}
                       </Typography>
                       <Typography variant="caption" muted>
-                        {m.role === "owner" ? "Propietario" : "Miembro editor"}
+                        {m.role === "owner"
+                          ? "Propietario"
+                          : m.role === "viewer"
+                            ? "Solo lectura"
+                            : "Miembro editor"}
                       </Typography>
                     </View>
                   </View>
@@ -347,8 +360,8 @@ export function ShareResourceModal({
           {isOwner ? (
             <View className="bg-surface-800 border border-surface-600 rounded-2xl p-4 gap-3">
               <Typography variant="caption" muted>
-                Genera un código válido por 24 horas para que otra persona se
-                una desde su app con{" "}
+                Genera un código de un solo uso válido por 24 horas para que
+                otra persona se una desde{" "}
                 <Typography
                   variant="caption"
                   className="font-semibold text-text-primary"
@@ -358,11 +371,43 @@ export function ShareResourceModal({
                 .
               </Typography>
 
+              {/* Selector de permiso (Editor vs Solo lectura) */}
+              <View className="flex-row bg-surface-900 p-1 rounded-xl border border-surface-600">
+                {(
+                  [
+                    { id: "editor" as const, label: "Puede editar" },
+                    { id: "viewer" as const, label: "Solo lectura" },
+                  ]
+                ).map((opt) => {
+                  const active = inviteRole === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      onPress={() => {
+                        setInviteRole(opt.id);
+                        setInviteCode(null);
+                      }}
+                      className={`flex-1 py-1.5 rounded-lg items-center ${
+                        active ? "bg-primary-600" : ""
+                      }`}
+                    >
+                      <Typography
+                        className={`text-xs font-bold ${
+                          active ? "text-white" : "text-text-secondary"
+                        }`}
+                      >
+                        {opt.label}
+                      </Typography>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               {inviteCode ? (
                 <View className="gap-3">
                   <View className="bg-surface-700 border border-primary-500/40 rounded-2xl py-3 px-4 items-center">
                     <Typography variant="caption" muted>
-                      Código de invitación (válido 24h)
+                      Código de un solo uso ({inviteRole === "viewer" ? "Solo lectura" : "Editor"} • 24h)
                     </Typography>
                     <Typography
                       variant="h2"
@@ -393,6 +438,42 @@ export function ShareResourceModal({
                 loading={isLeaving}
                 onPress={() => handleRemoveMember(undefined)}
               />
+            </View>
+          )}
+
+          {/* Registro de actividad / auditoría de miembros */}
+          {auditLogs.length > 0 && (
+            <View className="bg-surface-800 border border-surface-600 rounded-2xl p-3.5 gap-2">
+              <Typography variant="label" muted className="text-[11px]">
+                Actividad reciente de integrantes
+              </Typography>
+              {auditLogs.slice(0, 4).map((log) => (
+                <View
+                  key={log.id}
+                  className="flex-row items-center justify-between py-1 border-b border-surface-700/60 last:border-b-0"
+                >
+                  <View className="flex-1 mr-2">
+                    <Typography className="text-xs font-semibold text-text-primary">
+                      {log.userName}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      muted
+                      numberOfLines={1}
+                      className="text-[11px]"
+                    >
+                      {log.detail || log.details || log.action}
+                    </Typography>
+                  </View>
+                  <Typography
+                    variant="caption"
+                    muted
+                    className="text-[10px] shrink-0"
+                  >
+                    {formatRelativeDate(log.createdAt.slice(0, 10))}
+                  </Typography>
+                </View>
+              ))}
             </View>
           )}
 

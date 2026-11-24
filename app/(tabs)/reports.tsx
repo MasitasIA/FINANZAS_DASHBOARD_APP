@@ -13,7 +13,9 @@ import Svg, {
   Line,
   LinearGradient,
   Path,
+  Rect,
   Stop,
+  Text as SvgText,
 } from "react-native-svg";
 import { router } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -22,6 +24,7 @@ import type { PieChartDataItem } from "@/components/ui/PieChart";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useAnnualReport, useGoals, useMonthlyReport } from "@/hooks/useGoals";
 import { useInstallments } from "@/hooks/useInstallments";
+import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import {
   type ProjectionScenario,
   useReportsStore,
@@ -87,6 +90,38 @@ export default function ReportsScreen() {
     () => installmentsData?.data ?? [],
     [installmentsData],
   );
+  const { data: recurringData } = useRecurringExpenses();
+  const recurringItems = React.useMemo(
+    () => recurringData?.data ?? [],
+    [recurringData],
+  );
+
+  // ── Resumen de Suscripciones y Compromisos Fijos Mensuales ──────────────
+  const subscriptionAnalytics = React.useMemo(() => {
+    const activeExp = recurringItems.filter(
+      (r) => r.isActive && r.type !== "income" && r.currency === "ARS",
+    );
+    const activeInc = recurringItems.filter(
+      (r) => r.isActive && r.type === "income" && r.currency === "ARS",
+    );
+    const monthlyExpenseTotal = activeExp.reduce((acc, r) => {
+      if (r.frequency === "weekly") return acc + r.amount * 4.33;
+      if (r.frequency === "yearly") return acc + r.amount / 12;
+      return acc + r.amount;
+    }, 0);
+    const monthlyIncomeTotal = activeInc.reduce((acc, r) => {
+      if (r.frequency === "weekly") return acc + r.amount * 4.33;
+      if (r.frequency === "yearly") return acc + r.amount / 12;
+      return acc + r.amount;
+    }, 0);
+    return {
+      expenseCount: activeExp.length,
+      incomeCount: activeInc.length,
+      monthlyExpenseTotal,
+      monthlyIncomeTotal,
+      topItems: [...activeExp].sort((a, b) => b.amount - a.amount).slice(0, 4),
+    };
+  }, [recurringItems]);
 
   const currentReport = isMonthly ? monthlyReport : annualReport;
 
@@ -200,6 +235,52 @@ export default function ReportsScreen() {
         100
       : 0;
 
+  // ── Seguimiento Histórico del Patrimonio Neto (Mes a Mes en el Año) ─────
+  // Solo calcula patrimonio en los meses que realmente tienen movimientos registrados;
+  // los meses sin movimientos quedan vacíos (hasData: false, estimatedNetWorth: null).
+  const netWorthHistory = React.useMemo(() => {
+    const breakdown = annualReport?.monthlyBreakdown ?? [];
+    if (breakdown.length === 0) return [];
+
+    const recordedMonths = breakdown.filter(
+      (m) => m.income > 0 || m.expense > 0,
+    );
+    if (recordedMonths.length === 0) return [];
+
+    const totalNetRecorded = recordedMonths.reduce((s, m) => s + m.net, 0);
+    let running = currentNetWorth - totalNetRecorded;
+
+    return breakdown.map((m) => {
+      const hasData = m.income > 0 || m.expense > 0;
+      if (hasData) {
+        running += m.net;
+      }
+      return {
+        month: m.month,
+        monthName: m.monthName,
+        hasData,
+        income: m.income,
+        expense: m.expense,
+        netDelta: hasData ? m.net : 0,
+        estimatedNetWorth: hasData ? running : null,
+      };
+    });
+  }, [annualReport?.monthlyBreakdown, currentNetWorth]);
+
+  // ── Proyección del Saldo Diario (Próximos 30 días) ───────────────────────
+  const daily30Projection = React.useMemo(() => {
+    const dailyBurn = projectedMonthlyExpense / 30;
+    const dailyEarn = projectedMonthlyIncome / 30;
+    const dailyNet = dailyEarn - dailyBurn;
+    return {
+      dailyBurn,
+      dailyEarn,
+      dailyNet,
+      in7Days: currentNetWorth + dailyNet * 7,
+      in15Days: currentNetWorth + dailyNet * 15,
+      in30Days: currentNetWorth + dailyNet * 30,
+    };
+  }, [currentNetWorth, projectedMonthlyExpense, projectedMonthlyIncome]);
   // 4. Puntos de la curva de proyección (Hoy, +3m, +6m, +9m, +12m)
   const projectionPoints = [0, 3, 6, 9, 12].map((monthsAhead) => ({
     monthsAhead,
@@ -712,6 +793,73 @@ export default function ReportsScreen() {
               </View>
             </Card>
 
+            {/* ── Proyección Diaria (30 días) ───────────────────────── */}
+            <Card className="p-4 gap-2.5">
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="flex-row items-center gap-2 flex-1 min-w-0">
+                  <MaterialCommunityIcons
+                    name="calendar-today"
+                    size={17}
+                    color={colors.primary[500]}
+                  />
+                  <Typography
+                    variant="label"
+                    numberOfLines={1}
+                    className="flex-1 text-xs"
+                  >
+                    Proyección de saldo diario (30 días)
+                  </Typography>
+                </View>
+                <Typography
+                  variant="caption"
+                  muted
+                  numberOfLines={1}
+                  className="text-[11px] font-semibold shrink-0"
+                >
+                  {formatCurrency(daily30Projection.dailyBurn)}/día
+                </Typography>
+              </View>
+
+              <View className="flex-row gap-2">
+                <View className="flex-1 bg-surface-900 p-2.5 rounded-xl border border-surface-600/50">
+                  <Typography variant="caption" muted className="text-[10px]">
+                    En 7 días
+                  </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className="text-xs font-bold text-text-primary mt-0.5"
+                  >
+                    {formatCurrency(daily30Projection.in7Days)}
+                  </Typography>
+                </View>
+                <View className="flex-1 bg-surface-900 p-2.5 rounded-xl border border-surface-600/50">
+                  <Typography variant="caption" muted className="text-[10px]">
+                    En 15 días
+                  </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className="text-xs font-bold text-text-primary mt-0.5"
+                  >
+                    {formatCurrency(daily30Projection.in15Days)}
+                  </Typography>
+                </View>
+                <View className="flex-1 bg-surface-900 p-2.5 rounded-xl border border-surface-600/50">
+                  <Typography variant="caption" muted className="text-[10px]">
+                    En 30 días
+                  </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className="text-xs font-bold text-text-primary mt-0.5"
+                  >
+                    {formatCurrency(daily30Projection.in30Days)}
+                  </Typography>
+                </View>
+              </View>
+            </Card>
+
             {/* ── Hitos de Patrimonio en el Futuro (3m, 6m, 1 año, 2 años) ── */}
             <View className="gap-2.5">
               <Typography variant="h2">Hitos de patrimonio</Typography>
@@ -835,44 +983,63 @@ export default function ReportsScreen() {
               <View className="gap-2.5">
                 <Typography variant="h2">Cuotas futuras comprometidas</Typography>
                 <Card className="p-4 gap-3">
-                  <View className="flex-row items-center justify-between">
-                    <View className="flex-row items-center gap-2">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <View className="flex-row items-center gap-2 flex-1 min-w-0">
                       <MaterialCommunityIcons
                         name="credit-card-clock"
                         size={18}
                         color={colors.primary[500]}
                       />
-                      <Typography className="text-xs font-semibold text-text-primary">
-                        Deuda total en cuotas por cancelar
+                      <Typography
+                        numberOfLines={1}
+                        className="text-xs font-semibold text-text-primary flex-1"
+                      >
+                        Deuda total en cuotas
                       </Typography>
                     </View>
-                    <Typography className="text-sm font-bold text-danger-500">
+                    <Typography
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      className="text-sm font-bold text-danger-500 shrink-0"
+                    >
                       {formatCurrency(futureInstallmentsByHorizon.totalPendingDebt)}
                     </Typography>
                   </View>
 
                   <View className="flex-row gap-2 pt-1">
-                    <View className="flex-1 bg-surface-700/60 p-2.5 rounded-xl border border-surface-600/50">
+                    <View className="flex-1 min-w-0 bg-surface-700/60 p-2.5 rounded-xl border border-surface-600/50">
                       <Typography variant="caption" muted className="text-[10px]">
                         En 3 meses
                       </Typography>
-                      <Typography className="text-xs font-bold text-text-primary mt-0.5">
+                      <Typography
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        className="text-xs font-bold text-text-primary mt-0.5"
+                      >
                         {formatCurrency(futureInstallmentsByHorizon.next3m)}
                       </Typography>
                     </View>
-                    <View className="flex-1 bg-surface-700/60 p-2.5 rounded-xl border border-surface-600/50">
+                    <View className="flex-1 min-w-0 bg-surface-700/60 p-2.5 rounded-xl border border-surface-600/50">
                       <Typography variant="caption" muted className="text-[10px]">
                         En 6 meses
                       </Typography>
-                      <Typography className="text-xs font-bold text-text-primary mt-0.5">
+                      <Typography
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        className="text-xs font-bold text-text-primary mt-0.5"
+                      >
                         {formatCurrency(futureInstallmentsByHorizon.next6m)}
                       </Typography>
                     </View>
-                    <View className="flex-1 bg-surface-700/60 p-2.5 rounded-xl border border-surface-600/50">
+                    <View className="flex-1 min-w-0 bg-surface-700/60 p-2.5 rounded-xl border border-surface-600/50">
                       <Typography variant="caption" muted className="text-[10px]">
                         En 12 meses
                       </Typography>
-                      <Typography className="text-xs font-bold text-text-primary mt-0.5">
+                      <Typography
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        className="text-xs font-bold text-text-primary mt-0.5"
+                      >
                         {formatCurrency(futureInstallmentsByHorizon.next12m)}
                       </Typography>
                     </View>
@@ -1031,9 +1198,352 @@ export default function ReportsScreen() {
               </View>
             )}
 
+            {/* ── Gráfico de Patrimonio Separado por Mes (Consolidado) y Resumen (Mensual) ── */}
+            {netWorthHistory.length > 0 && (
+              <Card className="p-4 mb-4 gap-3">
+                {/* Cabecera sin desbordes */}
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-row items-center gap-2 flex-1 min-w-0">
+                    <MaterialCommunityIcons
+                      name="chart-timeline-variant"
+                      size={17}
+                      color={colors.primary[500]}
+                    />
+                    <Typography
+                      variant="label"
+                      numberOfLines={1}
+                      className="text-xs flex-1"
+                    >
+                      {isConsolidated
+                        ? `Patrimonio mes a mes (${selectedYear})`
+                        : `Evolución del patrimonio (${selectedYear})`}
+                    </Typography>
+                  </View>
+
+                  <View className="px-2.5 py-1 rounded-xl bg-primary-600/15 shrink-0">
+                    <Typography
+                      numberOfLines={1}
+                      className="text-[11px] font-bold text-primary-600"
+                    >
+                      Actual: {formatCurrency(currentNetWorth)}
+                    </Typography>
+                  </View>
+                </View>
+
+                {isConsolidated ? (
+                  (() => {
+                    const recordedValues = netWorthHistory
+                      .filter(
+                        (m): m is typeof m & { estimatedNetWorth: number } =>
+                          m.hasData && m.estimatedNetWorth !== null,
+                      )
+                      .map((m) => Math.max(0, m.estimatedNetWorth));
+                    const maxNetWorth = Math.max(...recordedValues, 1);
+                    const minNetWorth = Math.min(...recordedValues, 0);
+                    const nwChartWidth = 300;
+                    const nwChartHeight = 148;
+                    const nwPadX = 12;
+                    const nwPadTop = 14;
+                    const nwPadBottom = 36;
+                    const usableW = nwChartWidth - nwPadX * 2;
+                    const usableH = nwChartHeight - nwPadTop - nwPadBottom;
+                    const stepX = usableW / netWorthHistory.length;
+                    const barW = Math.min(18, Math.max(8, stepX * 0.58));
+
+                    const barPoints = netWorthHistory.map((item, idx) => {
+                      const cx = nwPadX + stepX * idx + stepX / 2;
+                      if (!item.hasData || item.estimatedNetWorth === null) {
+                        return {
+                          ...item,
+                          cx,
+                          y: nwPadTop + usableH - 4,
+                          barH: 4,
+                        };
+                      }
+                      const ratio =
+                        maxNetWorth > minNetWorth
+                          ? Math.max(
+                              0.18,
+                              (Math.max(0, item.estimatedNetWorth) -
+                                minNetWorth) /
+                                (maxNetWorth - minNetWorth),
+                            )
+                          : 0.78;
+                      const barH = ratio * usableH;
+                      const y = nwPadTop + (usableH - barH);
+                      return { ...item, cx, y, barH };
+                    });
+
+                    const recordedPoints = barPoints.filter((p) => p.hasData);
+                    const curvePath = recordedPoints
+                      .map(
+                        (pt, i) =>
+                          `${i === 0 ? "M" : "L"} ${pt.cx.toFixed(1)} ${pt.y.toFixed(1)}`,
+                      )
+                      .join(" ");
+
+                    return (
+                      <View className="gap-2.5">
+                        {/* Gráfico SVG de 12 meses (los meses no registrados quedan vacíos) */}
+                        <View className="items-center">
+                          <Svg
+                            width="100%"
+                            height={nwChartHeight}
+                            viewBox={`0 0 ${nwChartWidth} ${nwChartHeight}`}
+                          >
+                            <Defs>
+                              <LinearGradient
+                                id="nwBarActive"
+                                x1="0"
+                                y1="0"
+                                x2="0"
+                                y2="1"
+                              >
+                                <Stop
+                                  offset="0%"
+                                  stopColor={colors.primary[500]}
+                                  stopOpacity="1"
+                                />
+                                <Stop
+                                  offset="100%"
+                                  stopColor={colors.primary[600]}
+                                  stopOpacity="0.65"
+                                />
+                              </LinearGradient>
+                            </Defs>
+
+                            {/* Líneas guía horizontales */}
+                            {[0.2, 0.55, 0.9].map((r, idx) => (
+                              <Line
+                                key={idx}
+                                x1={nwPadX}
+                                y1={nwPadTop + usableH * r}
+                                x2={nwChartWidth - nwPadX}
+                                y2={nwPadTop + usableH * r}
+                                stroke={colors.surface[600]}
+                                strokeDasharray="3 3"
+                                strokeWidth={1}
+                              />
+                            ))}
+
+                            {/* Barras mensuales: solo tienen altura los meses con datos registrados */}
+                            {barPoints.map((pt) => (
+                              <Rect
+                                key={`bar-${pt.month}`}
+                                x={pt.cx - barW / 2}
+                                y={pt.y}
+                                width={barW}
+                                height={pt.hasData ? Math.max(8, pt.barH) : 4}
+                                rx={4}
+                                fill={
+                                  pt.hasData
+                                    ? "url(#nwBarActive)"
+                                    : colors.surface[700]
+                                }
+                              />
+                            ))}
+
+                            {/* Curva conectora únicamente entre meses con datos reales */}
+                            {recordedPoints.length > 1 && (
+                              <Path
+                                d={curvePath}
+                                fill="none"
+                                stroke={colors.primary[500]}
+                                strokeWidth={2}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            )}
+
+                            {/* Puntos superiores solo en meses registrados */}
+                            {recordedPoints.map((pt) => (
+                              <Circle
+                                key={`dot-${pt.month}`}
+                                cx={pt.cx}
+                                cy={pt.y}
+                                r={4.5}
+                                fill={colors.primary[600]}
+                                stroke={colors.white}
+                                strokeWidth={2}
+                              />
+                            ))}
+
+                            {/* Nombres de los 12 meses en vertical dentro del SVG para que se vean completos y alineados a cada barra */}
+                            {barPoints.map((pt) => {
+                              const labelY = nwPadTop + usableH + 8;
+                              return (
+                                <SvgText
+                                  key={`lbl-${pt.month}`}
+                                  x={pt.cx}
+                                  y={labelY}
+                                  fill={
+                                    pt.hasData
+                                      ? colors.primary[600]
+                                      : colors.text.muted
+                                  }
+                                  fontSize={9.5}
+                                  fontWeight={pt.hasData ? "700" : "500"}
+                                  textAnchor="end"
+                                  alignmentBaseline="middle"
+                                  transform={`rotate(-90, ${pt.cx}, ${labelY})`}
+                                >
+                                  {pt.monthName}
+                                </SvgText>
+                              );
+                            })}
+                          </Svg>
+                        </View>
+
+                        {/* Lista únicamente con los meses que sí tienen registros */}
+                        <View className="gap-1.5 pt-2 border-t border-surface-600/40">
+                          {netWorthHistory
+                            .filter(
+                              (
+                                item,
+                              ): item is typeof item & {
+                                estimatedNetWorth: number;
+                              } =>
+                                item.hasData &&
+                                item.estimatedNetWorth !== null,
+                            )
+                            .map((item) => (
+                              <View
+                                key={`row-${item.month}`}
+                                className="flex-row items-center justify-between py-1 px-1 gap-2"
+                              >
+                                <Typography className="text-xs font-bold text-text-primary w-10 shrink-0">
+                                  {item.monthName}
+                                </Typography>
+                                <Typography
+                                  variant="caption"
+                                  numberOfLines={1}
+                                  className={`text-xs font-medium flex-1 text-center mx-2 ${
+                                    item.netDelta >= 0
+                                      ? "text-success-500"
+                                      : "text-danger-500"
+                                  }`}
+                                >
+                                  {item.netDelta >= 0 ? "+" : ""}
+                                  {formatCurrency(item.netDelta)}
+                                </Typography>
+                                <Typography
+                                  numberOfLines={1}
+                                  adjustsFontSizeToFit
+                                  className="text-xs font-bold text-text-primary shrink-0"
+                                >
+                                  {formatCurrency(item.estimatedNetWorth)}
+                                </Typography>
+                              </View>
+                            ))}
+                        </View>
+                      </View>
+                    );
+                  })()
+                ) : (
+                  <View className="gap-1.5">
+                    {netWorthHistory
+                      .filter(
+                        (
+                          item,
+                        ): item is typeof item & {
+                          estimatedNetWorth: number;
+                        } => item.hasData && item.estimatedNetWorth !== null,
+                      )
+                      .slice(-4)
+                      .map((item) => (
+                        <View
+                          key={item.month}
+                          className="flex-row items-center justify-between py-1 border-b border-surface-600/30 last:border-b-0 gap-2"
+                        >
+                          <Typography className="text-xs font-semibold text-text-primary w-10 shrink-0">
+                            {item.monthName}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            numberOfLines={1}
+                            className={`text-xs font-medium flex-1 text-center ${
+                              item.netDelta >= 0
+                                ? "text-success-500"
+                                : "text-danger-500"
+                            }`}
+                          >
+                            {item.netDelta >= 0 ? "+" : ""}
+                            {formatCurrency(item.netDelta)}
+                          </Typography>
+                          <Typography
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            className="text-xs font-bold text-text-primary shrink-0"
+                          >
+                            {formatCurrency(item.estimatedNetWorth)}
+                          </Typography>
+                        </View>
+                      ))}
+                  </View>
+                )}
+              </Card>
+            )}
+
+            {subscriptionAnalytics.expenseCount > 0 && (
+              <Card className="p-3.5 mb-4 gap-2.5">
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-row items-center gap-2 flex-1 min-w-0">
+                    <MaterialCommunityIcons
+                      name="calendar-sync"
+                      size={17}
+                      color={colors.primary[500]}
+                    />
+                    <Typography
+                      variant="label"
+                      numberOfLines={1}
+                      className="text-xs flex-1"
+                    >
+                      Gastos fijos activos ({subscriptionAnalytics.expenseCount})
+                    </Typography>
+                  </View>
+                  <Pressable
+                    onPress={() => router.push("/recurring" as any)}
+                    className="px-2.5 py-1 rounded-xl bg-primary-600/15 shrink-0 active:opacity-80"
+                  >
+                    <Typography
+                      numberOfLines={1}
+                      className="text-xs font-bold text-primary-600"
+                    >
+                      Gestionar →
+                    </Typography>
+                  </Pressable>
+                </View>
+
+                <View className="flex-row items-center justify-between bg-surface-700/50 p-2.5 rounded-xl gap-2">
+                  <Typography
+                    variant="caption"
+                    muted
+                    numberOfLines={1}
+                    className="text-xs flex-1"
+                  >
+                    Carga fija mensualizada
+                  </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className="text-xs font-bold text-danger-500 shrink-0"
+                  >
+                    -{formatCurrency(subscriptionAnalytics.monthlyExpenseTotal)}
+                    /mes
+                  </Typography>
+                </View>
+              </Card>
+            )}
+
             {/* ── Switcher de Rubros: Gastos vs Ingresos ────────────── */}
-            <View className="flex-row items-center justify-between mt-2 mb-3">
-              <Typography variant="h2">Rubros y distribución</Typography>
+            <View className="flex-row items-center justify-between mt-2 mb-3 gap-2">
+              <Typography
+                variant="h2"
+                numberOfLines={1}
+                className="flex-1 min-w-0"
+              >
+                Rubros y distribución
+              </Typography>
 
               <View className="flex-row bg-surface-800 border border-surface-600/70 p-0.5 rounded-xl">
                 <Pressable
@@ -1120,9 +1630,9 @@ export default function ReportsScreen() {
                 {activeCategories.map((cat) => (
                   <Card key={cat.categoryId} className="gap-2.5 p-3.5">
                     <View className="flex-row items-center justify-between">
-                      <View className="flex-row items-center gap-2.5 flex-1 mr-2">
+                      <View className="flex-row items-center gap-2.5 flex-1 min-w-0 mr-2">
                         <View
-                          className="w-8 h-8 rounded-xl items-center justify-center"
+                          className="w-8 h-8 rounded-xl items-center justify-center shrink-0"
                           style={{ backgroundColor: `${cat.categoryColor}25` }}
                         >
                           <MaterialCommunityIcons
@@ -1134,11 +1644,14 @@ export default function ReportsScreen() {
                             color={cat.categoryColor}
                           />
                         </View>
-                        <View className="flex-1">
-                          <Typography className="font-semibold text-text-primary text-sm">
+                        <View className="flex-1 min-w-0">
+                          <Typography
+                            numberOfLines={1}
+                            className="font-semibold text-text-primary text-sm"
+                          >
                             {cat.categoryName}
                           </Typography>
-                          <Typography variant="caption" muted>
+                          <Typography variant="caption" muted numberOfLines={1}>
                             {cat.transactionCount}{" "}
                             {cat.transactionCount === 1
                               ? "movimiento"
@@ -1147,8 +1660,12 @@ export default function ReportsScreen() {
                         </View>
                       </View>
 
-                      <View className="items-end">
-                        <Typography className="font-bold text-sm text-text-primary">
+                      <View className="items-end shrink-0">
+                        <Typography
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          className="font-bold text-sm text-text-primary"
+                        >
                           {formatCurrency(cat.total)}
                         </Typography>
                         <Typography variant="caption" className="font-medium">
@@ -1216,25 +1733,35 @@ export default function ReportsScreen() {
                       .map((m) => (
                         <View
                           key={m.month}
-                          className="flex-row items-center justify-between py-1.5 border-b border-surface-600/30 last:border-b-0"
+                          className="flex-row items-center justify-between py-1.5 border-b border-surface-600/30 last:border-b-0 gap-2"
                         >
-                          <View className="w-12">
+                          <View className="w-10 shrink-0">
                             <Typography className="font-bold text-sm text-text-primary">
                               {m.monthName}
                             </Typography>
                           </View>
 
-                          <View className="flex-1 flex-row justify-around px-2">
-                            <Typography className="text-xs text-success-500 font-medium">
+                          <View className="flex-1 min-w-0 flex-row justify-around px-1 gap-2">
+                            <Typography
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              className="text-xs text-success-500 font-medium flex-1 text-center"
+                            >
                               +{formatCurrency(m.income)}
                             </Typography>
-                            <Typography className="text-xs text-danger-500 font-medium">
+                            <Typography
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              className="text-xs text-danger-500 font-medium flex-1 text-center"
+                            >
                               -{formatCurrency(m.expense)}
                             </Typography>
                           </View>
 
-                          <View className="items-end min-w-[70px]">
+                          <View className="items-end shrink-0">
                             <Typography
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
                               className={`text-xs font-bold ${
                                 m.net >= 0 ? "text-success-500" : "text-danger-500"
                               }`}
