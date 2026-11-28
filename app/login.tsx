@@ -21,6 +21,8 @@ import { auth, googleProvider } from "@/lib/firebase";
 import { Button, Card, Typography } from "@/components/ui";
 import { useAppTheme } from "@/theme/useAppTheme";
 
+const logoIcon = require("../assets/icon.png");
+
 function translateFirebaseError(code?: string): string {
   switch (code) {
     case "auth/invalid-credential":
@@ -135,39 +137,32 @@ export default function LoginScreen() {
         className="flex-1"
       >
         <ScrollView
-          contentContainerClassName="flex-grow justify-center px-5 py-8 gap-6 max-w-md w-full self-center"
+          contentContainerStyle={{
+            flexGrow: 1,
+            paddingHorizontal: 20,
+            paddingVertical: 28,
+          }}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
+          <View className="w-full max-w-md self-center my-auto gap-6">
           {/* ── Encabezado / Branding ──────────────────────────── */}
           <View className="items-center gap-2">
             <View
-              className="w-16 h-16 rounded-2xl overflow-hidden shrink-0 self-center relative"
               style={{
-                width: 64,
-                height: 64,
-                minWidth: 64,
-                minHeight: 64,
-                maxWidth: 64,
-                maxHeight: 64,
-                borderRadius: 16,
+                width: 72,
+                height: 72,
+                borderRadius: 18,
                 overflow: "hidden",
-                position: "relative",
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
               <Image
-                source={require("../assets/icon.png")}
-                className="w-16 h-16 rounded-2xl"
-                style={{
-                  width: 64,
-                  height: 64,
-                  minWidth: 64,
-                  minHeight: 64,
-                  maxWidth: 64,
-                  maxHeight: 64,
-                  position: "relative",
-                }}
-                resizeMode="contain"
+                source={logoIcon}
+                style={{ width: 72, height: 72 }}
+                resizeMode="cover"
+                accessibilityLabel="Logo de UNPO Finanzas"
               />
             </View>
             <Typography variant="h1" className="mt-2 text-center">
@@ -321,9 +316,14 @@ export default function LoginScreen() {
                 color={colors.primary[600]}
               />
               <Typography className="font-semibold text-text-primary">
-                {googleLoading ? "Conectando..." : "Continuar con Google"}
+                {googleLoading
+                  ? "Conectando..."
+                  : Platform.OS === "web"
+                    ? "Continuar con Google"
+                    : "Vincular contraseña a mi Gmail"}
               </Typography>
             </Pressable>
+          </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

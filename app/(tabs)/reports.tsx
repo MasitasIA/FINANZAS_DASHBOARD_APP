@@ -29,9 +29,11 @@ import {
   type ProjectionScenario,
   useReportsStore,
 } from "@/store/reports.store";
-import type { CategorySummary } from "@/types";
-import { formatCurrency } from "@/utils/formatters";
+import type { CategorySummary, Currency } from "@/types";
+import { formatCurrency, getMonthlyEquivalent } from "@/utils/formatters";
 import { useAppTheme } from "@/theme/useAppTheme";
+
+const CURRENCIES: Currency[] = ["ARS", "USD", "EUR"];
 
 const MONTHS = [
   "Enero",
@@ -54,11 +56,13 @@ export default function ReportsScreen() {
     reportView,
     categoryType,
     projectionScenario,
+    currency,
     selectedYear,
     selectedMonth,
     setReportView,
     setCategoryType,
     setProjectionScenario,
+    setCurrency,
     prevMonth,
     nextMonth,
     prevYear,
@@ -99,21 +103,19 @@ export default function ReportsScreen() {
   // ── Resumen de Suscripciones y Compromisos Fijos Mensuales ──────────────
   const subscriptionAnalytics = React.useMemo(() => {
     const activeExp = recurringItems.filter(
-      (r) => r.isActive && r.type !== "income" && r.currency === "ARS",
+      (r) => r.isActive && r.type !== "income" && (r.currency || "ARS") === currency,
     );
     const activeInc = recurringItems.filter(
-      (r) => r.isActive && r.type === "income" && r.currency === "ARS",
+      (r) => r.isActive && r.type === "income" && (r.currency || "ARS") === currency,
     );
-    const monthlyExpenseTotal = activeExp.reduce((acc, r) => {
-      if (r.frequency === "weekly") return acc + r.amount * 4.33;
-      if (r.frequency === "yearly") return acc + r.amount / 12;
-      return acc + r.amount;
-    }, 0);
-    const monthlyIncomeTotal = activeInc.reduce((acc, r) => {
-      if (r.frequency === "weekly") return acc + r.amount * 4.33;
-      if (r.frequency === "yearly") return acc + r.amount / 12;
-      return acc + r.amount;
-    }, 0);
+    const monthlyExpenseTotal = activeExp.reduce(
+      (acc, r) => acc + getMonthlyEquivalent(r.amount, r.frequency),
+      0,
+    );
+    const monthlyIncomeTotal = activeInc.reduce(
+      (acc, r) => acc + getMonthlyEquivalent(r.amount, r.frequency),
+      0,
+    );
     return {
       expenseCount: activeExp.length,
       incomeCount: activeInc.length,
@@ -121,7 +123,7 @@ export default function ReportsScreen() {
       monthlyIncomeTotal,
       topItems: [...activeExp].sort((a, b) => b.amount - a.amount).slice(0, 4),
     };
-  }, [recurringItems]);
+  }, [recurringItems, currency]);
 
   const currentReport = isMonthly ? monthlyReport : annualReport;
 
@@ -187,17 +189,17 @@ export default function ReportsScreen() {
   }, [installments]);
 
   // ── Cálculos de Proyección Financiera ───────────────────────────────────────
-  // 1. Patrimonio inicial actual (Cuentas con saldos negativos descontados + Metas en ARS)
+  // 1. Patrimonio inicial actual en la moneda seleccionada (Cuentas + Metas)
   const currentNetWorth =
     accounts
-      .filter((a) => (a.currency || "ARS") === "ARS")
+      .filter((a) => (a.currency || "ARS") === currency)
       .reduce(
         (sum, a) =>
           sum + (a.type === "credit" ? -Math.abs(a.balance) : a.balance),
         0,
       ) +
     goals
-      .filter((g) => (g.currency || "ARS") === "ARS")
+      .filter((g) => (g.currency || "ARS") === currency)
       .reduce((sum, g) => sum + (g.currentAmount || 0), 0);
 
   // 2. Meses con actividad real en el año seleccionado para calcular el promedio mensual
@@ -423,6 +425,42 @@ export default function ReportsScreen() {
           </View>
         </View>
 
+        {/* ── Selector de Moneda del Reporte (ARS / USD / EUR) ────────── */}
+        <View className="flex-row items-center justify-between bg-surface-800 border border-surface-600/60 px-3 py-2 rounded-2xl mb-3">
+          <View className="flex-row items-center gap-1.5">
+            <MaterialCommunityIcons
+              name="currency-usd"
+              size={15}
+              color={colors.primary[500]}
+            />
+            <Typography variant="caption" className="font-semibold text-xs text-text-secondary">
+              Moneda del reporte
+            </Typography>
+          </View>
+          <View className="flex-row gap-1 bg-surface-700/80 p-0.5 rounded-xl">
+            {CURRENCIES.map((curr) => {
+              const isSel = currency === curr;
+              return (
+                <Pressable
+                  key={curr}
+                  onPress={() => setCurrency(curr)}
+                  className={`px-3 py-1 rounded-lg ${
+                    isSel ? "bg-primary-600" : ""
+                  }`}
+                >
+                  <Typography
+                    className={`text-xs font-bold ${
+                      isSel ? "text-white" : "text-text-secondary"
+                    }`}
+                  >
+                    {curr}
+                  </Typography>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
         {/* ── Segmented Control: Mensual vs Consolidado vs Proyección ── */}
         <View className="flex-row bg-surface-700/80 p-1 rounded-2xl mb-4 border border-surface-600/40">
           <Pressable
@@ -569,7 +607,7 @@ export default function ReportsScreen() {
                     adjustsFontSizeToFit
                     className="text-3xl font-bold text-text-primary mt-0.5"
                   >
-                    {formatCurrency(selectedPoint.balance)}
+                    {formatCurrency(selectedPoint.balance, currency)}
                   </Typography>
                 </View>
 
@@ -588,7 +626,7 @@ export default function ReportsScreen() {
                     }`}
                   >
                     {selectedPoint.delta >= 0 ? "+" : ""}
-                    {formatCurrency(selectedPoint.delta)}
+                    {formatCurrency(selectedPoint.delta, currency)}
                   </Typography>
                 </View>
               </View>
@@ -737,7 +775,7 @@ export default function ReportsScreen() {
                     adjustsFontSizeToFit
                     className="text-base font-bold text-success-500 mt-0.5"
                   >
-                    +{formatCurrency(projectedMonthlyIncome)}
+                    +{formatCurrency(projectedMonthlyIncome, currency)}
                   </Typography>
                 </View>
 
@@ -750,7 +788,7 @@ export default function ReportsScreen() {
                     adjustsFontSizeToFit
                     className="text-base font-bold text-danger-500 mt-0.5"
                   >
-                    -{formatCurrency(projectedMonthlyExpense)}
+                    -{formatCurrency(projectedMonthlyExpense, currency)}
                   </Typography>
                 </View>
               </View>
@@ -769,7 +807,7 @@ export default function ReportsScreen() {
                     }`}
                   >
                     {projectedMonthlyNet >= 0 ? "+" : ""}
-                    {formatCurrency(projectedMonthlyNet)} / mes
+                    {formatCurrency(projectedMonthlyNet, currency)} / mes
                   </Typography>
                 </View>
                 <View className="h-2 bg-surface-700 rounded-full overflow-hidden flex-row">
@@ -1065,7 +1103,7 @@ export default function ReportsScreen() {
                   adjustsFontSizeToFit
                   className="text-success-500 font-bold text-lg"
                 >
-                  +{formatCurrency(totalIncome)}
+                  +{formatCurrency(totalIncome, currency)}
                 </Typography>
               </Card>
 
@@ -1078,7 +1116,7 @@ export default function ReportsScreen() {
                   adjustsFontSizeToFit
                   className="text-danger-500 font-bold text-lg"
                 >
-                  -{formatCurrency(totalExpenses)}
+                  -{formatCurrency(totalExpenses, currency)}
                 </Typography>
               </Card>
             </View>
@@ -1096,7 +1134,7 @@ export default function ReportsScreen() {
                 }`}
               >
                 {netBalance >= 0 ? "+" : ""}
-                {formatCurrency(netBalance)}
+                {formatCurrency(netBalance, currency)}
               </Typography>
               <Typography variant="caption" muted>
                 {netBalance >= 0
@@ -1225,7 +1263,7 @@ export default function ReportsScreen() {
                       numberOfLines={1}
                       className="text-[11px] font-bold text-primary-600"
                     >
-                      Actual: {formatCurrency(currentNetWorth)}
+                      Actual: {formatCurrency(currentNetWorth, currency)}
                     </Typography>
                   </View>
                 </View>
@@ -1424,14 +1462,14 @@ export default function ReportsScreen() {
                                   }`}
                                 >
                                   {item.netDelta >= 0 ? "+" : ""}
-                                  {formatCurrency(item.netDelta)}
+                                  {formatCurrency(item.netDelta, currency)}
                                 </Typography>
                                 <Typography
                                   numberOfLines={1}
                                   adjustsFontSizeToFit
                                   className="text-xs font-bold text-text-primary shrink-0"
                                 >
-                                  {formatCurrency(item.estimatedNetWorth)}
+                                  {formatCurrency(item.estimatedNetWorth, currency)}
                                 </Typography>
                               </View>
                             ))}
@@ -1607,7 +1645,8 @@ export default function ReportsScreen() {
                   size={210}
                   centerTitle={categoryType === "expense" ? "Total gastos" : "Total ingresos"}
                   centerSubtitle={formatCurrency(
-                    categoryType === "expense" ? totalExpenses : totalIncome
+                    categoryType === "expense" ? totalExpenses : totalIncome,
+                    currency,
                   )}
                   allowToggleMode={true}
                 />
@@ -1666,7 +1705,7 @@ export default function ReportsScreen() {
                           adjustsFontSizeToFit
                           className="font-bold text-sm text-text-primary"
                         >
-                          {formatCurrency(cat.total)}
+                          {formatCurrency(cat.total, currency)}
                         </Typography>
                         <Typography variant="caption" className="font-medium">
                           {cat.percentage.toFixed(1)}%

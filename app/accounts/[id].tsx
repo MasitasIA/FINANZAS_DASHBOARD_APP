@@ -42,6 +42,7 @@ import {
   formatDate,
   formatMoneyInput,
   formatRelativeDate,
+  getLocalDateString,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
@@ -330,10 +331,10 @@ export default function AccountDetailScreen() {
             accountId: account.id,
             amount: diffAbs,
             type: isIncome ? "income" : "expense",
-            categoryId: isIncome ? "cat-other-inc" : "cat-other-exp",
-            description: adjustNote.trim() || "Ajuste de saldo",
+            categoryId: "cat-balance-adjustment",
+            description: adjustNote.trim() || "Ajuste de Saldo",
             note: `Saldo anterior: ${formatCurrency(currentBalance, account.currency)} -> Nuevo: ${formatCurrency(parsedTarget, account.currency)}${adjustNote.trim() ? ` • ${adjustNote.trim()}` : ""}`,
-            date: new Date().toISOString().slice(0, 10),
+            date: getLocalDateString(),
             currency: account.currency,
           },
           {

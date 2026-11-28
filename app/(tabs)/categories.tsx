@@ -107,7 +107,10 @@ export default function CategoriesScreen() {
   );
 
   const filteredCategories = useMemo(
-    () => allCategories.filter((c) => c.type === selectedType),
+    () =>
+      allCategories.filter(
+        (c) => c.type === selectedType && c.id !== "cat-balance-adjustment",
+      ),
     [allCategories, selectedType],
   );
 

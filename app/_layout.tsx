@@ -34,8 +34,6 @@ import { auth, isFirebaseConfigured } from "@/lib/firebase";
 
 SplashScreen.preventAutoHideAsync();
 
-const USE_MOCK = process.env.EXPO_PUBLIC_USE_MOCK === "true";
-
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -54,7 +52,7 @@ export default function RootLayout() {
   });
 
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(USE_MOCK || !isFirebaseConfigured);
+  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [updateReady, setUpdateReady] = useState(false);
   const lastUidRef = useRef<string | null>(null);
   const segments = useSegments();
@@ -93,7 +91,7 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    if (USE_MOCK || !isFirebaseConfigured) return;
+    if (!isFirebaseConfigured) return;
 
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       const nextUid = firebaseUser?.uid ?? null;
@@ -109,7 +107,7 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    if (!loaded || !authReady || USE_MOCK || !isFirebaseConfigured) return;
+    if (!loaded || !authReady || !isFirebaseConfigured) return;
 
     const inLoginScreen = segments[0] === "login";
     if (!user && !inLoginScreen) {
@@ -144,13 +142,13 @@ export default function RootLayout() {
       <ThemeProvider>
         <QueryClientProvider client={queryClient}>
           <ThemeSync
-            enabled={USE_MOCK || !isFirebaseConfigured || Boolean(user)}
+            enabled={!isFirebaseConfigured || Boolean(user)}
           />
           <StatusBar style={isDark ? "light" : "dark"} />
           <NavigationBar style={isDark ? "light" : "dark"} />
           <OfflineBanner />
           <RecurringAutoProcessor
-            enabled={USE_MOCK || !isFirebaseConfigured || Boolean(user)}
+            enabled={!isFirebaseConfigured || Boolean(user)}
           />
         {updateReady && (
           <View className="bg-primary-600 px-4 pt-10 pb-2.5 flex-row items-center justify-between">

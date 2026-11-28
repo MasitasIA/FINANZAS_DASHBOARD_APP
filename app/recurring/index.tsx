@@ -40,6 +40,8 @@ import type {
 import {
   formatCurrency,
   formatMoneyInput,
+  getLocalDateString,
+  getMonthlyEquivalent as computeMonthlyEquivalent,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
@@ -110,7 +112,7 @@ export default function RecurringExpensesScreen() {
   const [name, setName] = useState("");
   const [amount, setAmount] = useState("");
   const [dueDate, setDueDate] = useState(
-    new Date().toISOString().slice(0, 10),
+    getLocalDateString(),
   );
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [frequency, setFrequency] = useState<RecurringFrequency>("monthly");
@@ -195,7 +197,7 @@ export default function RecurringExpensesScreen() {
     setSelectedCategoryId(matchingCat?.id ?? defaultCatId);
     setName("");
     setAmount("");
-    setDueDate(new Date().toISOString().slice(0, 10));
+    setDueDate(getLocalDateString());
     setSelectedAccountId(accounts[0]?.id ?? "");
     setFrequency("monthly");
     setIsVariable(false);
@@ -221,7 +223,7 @@ export default function RecurringExpensesScreen() {
     );
     setName(item.name);
     setAmount(numberToMoneyInput(item.amount));
-    setDueDate(item.dueDate || new Date().toISOString().slice(0, 10));
+    setDueDate(item.dueDate || getLocalDateString());
     setSelectedAccountId(item.accountId);
     setFrequency(item.frequency || "monthly");
     setIsVariable(Boolean(item.isVariable));
@@ -379,11 +381,7 @@ export default function RecurringExpensesScreen() {
   }
 
   const getMonthlyEquivalent = (item: RecurringExpense) =>
-    item.frequency === "weekly"
-      ? item.amount * 4
-      : item.frequency === "yearly"
-        ? item.amount / 12
-        : item.amount;
+    computeMonthlyEquivalent(item.amount, item.frequency);
 
   const activeExpenses = items.filter(
     (i) => i.isActive && (i.type || "expense") === "expense",
@@ -1202,7 +1200,11 @@ export default function RecurringExpensesScreen() {
 
                 <View className="flex-row flex-wrap gap-2">
                   {allCategories
-                    .filter((c) => c.type === itemType)
+                    .filter(
+                      (c) =>
+                        c.type === itemType &&
+                        c.id !== "cat-balance-adjustment",
+                    )
                     .map((cat) => {
                       const isSelected = selectedCategoryId === cat.id;
                       return (

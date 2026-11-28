@@ -91,7 +91,10 @@ export default function BudgetsScreen() {
     [allBudgets, currency],
   );
   const expenseCategories = useMemo(
-    () => (categoriesData?.data ?? []).filter((c) => c.type === "expense"),
+    () =>
+      (categoriesData?.data ?? []).filter(
+        (c) => c.type === "expense" && c.id !== "cat-balance-adjustment",
+      ),
     [categoriesData?.data],
   );
 

@@ -140,4 +140,27 @@ export function numberToMoneyInput(value: number | null | undefined): string {
   return decStr ? `${sign}${formattedInt},${decStr}` : `${sign}${formattedInt}`;
 }
 
+/**
+ * Devuelve la fecha local en formato "YYYY-MM-DD" sin desfases por huso horario UTC.
+ */
+export function getLocalDateString(date: Date = new Date()): string {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Calcula el equivalente mensual unificado de un monto recurrente (mensual, anual o semanal).
+ * Usa 52/12 (~4.3333) semanas por mes para consistencia entre reportes y automáticos.
+ */
+export function getMonthlyEquivalent(
+  amount: number,
+  frequency: "monthly" | "yearly" | "weekly" = "monthly",
+): number {
+  if (frequency === "weekly") return amount * 4.33;
+  if (frequency === "yearly") return amount / 12;
+  return amount;
+}
+
 

@@ -170,7 +170,13 @@ export default function LatestActivityScreen() {
     const map: Record<
       string,
       { name: string; icon: string; color: string }
-    > = {};
+    > = {
+      "cat-balance-adjustment": {
+        name: "Ajuste de Saldo",
+        icon: "scale-balance",
+        color: "#64748b",
+      },
+    };
     categories.forEach((c) => {
       map[c.id] = { name: c.name, icon: c.icon, color: c.color };
     });

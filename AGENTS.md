@@ -112,11 +112,8 @@ finanzas_dashboard/
     ├── lib/
     │   ├── api.ts                ← Thin fetch wrapper (attaches Firebase ID Token Bearer header)
     │   ├── firebase.ts           ← Firebase Auth initialization & persistence
-    │   ├── notifications.ts      ← Mobile notifications scheduler & Android channel setup + Budget threshold alerts
-    │   └── mock/
-    │       ├── db.ts             ← In-memory seed data
-    │       └── handlers.ts       ← Mock implementations of every API endpoint (including installments, statements, budgets)
-    ├── services/                 ← Data access layer (calls api.ts OR dynamic mock handlers)
+    │   └── notifications.ts      ← Mobile notifications scheduler & Android channel setup + Budget threshold alerts
+    ├── services/                 ← Data access layer (calls api.ts)
     │   ├── accounts.service.ts
     │   ├── categories.service.ts
     │   ├── transactions.service.ts
@@ -273,7 +270,7 @@ Full schema is in [`schema.sql`](./schema.sql). Summary:
 
 1. Add the new table or column to `schema.sql`.
 2. Add the corresponding TypeScript type to `src/types/index.ts`.
-3. Follow the full End-to-End pattern (Mock DB → Mock Handlers → Service → Hook → Screen).
+3. Follow the full End-to-End pattern (Worker Route → Service → Hook → Screen).
 4. Apply the migration to remote D1:
 
    ```bash

@@ -2,10 +2,10 @@
   "expo": {
     "name": "UNPO: Finanzas",
     "slug": "finanzas_dashboard",
-    "version": "1.4.0",
+    "version": "1.4.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "scheme": "finanzas",
     "runtimeVersion": "1.1.0",
     "updates": {

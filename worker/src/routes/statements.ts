@@ -8,6 +8,7 @@ import {
 } from "../lib/sanitize";
 import { verifyAccountOwnership, verifyAccountWriteAccess } from "../lib/rls";
 import { toCamelCaseStatement } from "../lib/formatters";
+import { processDueInstallments } from "./installments";
 import type { Env, AuthenticatedUser } from "../types";
 
 export async function handleStatements(
@@ -54,9 +55,18 @@ export async function handleStatements(
     const placeholders = statementIds.map(() => "?").join(",");
     const paymentsRows = (
       await env.DB.prepare(
-        `SELECT * FROM statement_payments
-         WHERE statement_id IN (${placeholders})
-         ORDER BY date DESC, created_at DESC`,
+        `SELECT sp.*,
+                fa.name AS from_account_name,
+                CASE
+                  WHEN sp.amount_cents >= s.total_due_cents THEN 'full'
+                  WHEN sp.amount_cents = s.minimum_due_cents THEN 'minimum'
+                  ELSE 'partial'
+                END AS payment_type
+         FROM statement_payments sp
+         JOIN credit_card_statements s ON sp.statement_id = s.id
+         LEFT JOIN accounts fa ON sp.from_account_id = fa.id
+         WHERE sp.statement_id IN (${placeholders})
+         ORDER BY sp.date DESC, sp.created_at DESC`,
       )
         .bind(...statementIds)
         .all()
@@ -113,9 +123,26 @@ export async function handleStatements(
       body.closingDate ||
         `${curYear}-${String(curMonth + 1).padStart(2, "0")}-${String(closingDay).padStart(2, "0")}`,
     );
+
+    const closeParts = closingDate.split("-");
+    const closeYear = parseInt(closeParts[0] || String(curYear), 10);
+    const closeMonth1 = parseInt(closeParts[1] || String(curMonth + 1), 10);
+    const closeDayNum = parseInt(closeParts[2] || String(closingDay), 10);
+
+    // Si el día de vencimiento es posterior al día de cierre (ej. cierre día 15, vence día 25),
+    // el vencimiento por defecto ocurre en el mismo mes; si es menor o igual (ej. cierre 24, vence 5), pasa al mes siguiente.
+    const defaultDueYear =
+      dueDay > closeDayNum
+        ? closeYear
+        : closeMonth1 === 12
+          ? closeYear + 1
+          : closeYear;
+    const defaultDueMonth1 =
+      dueDay > closeDayNum ? closeMonth1 : (closeMonth1 % 12) + 1;
+
     const dueDate = sanitizeDate(
       body.dueDate ||
-        `${curMonth === 11 ? curYear + 1 : curYear}-${String(((curMonth + 1) % 12) + 1).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`,
+        `${defaultDueYear}-${String(defaultDueMonth1).padStart(2, "0")}-${String(dueDay).padStart(2, "0")}`,
     );
 
     if (dueDate <= closingDate) {
@@ -164,6 +191,9 @@ export async function handleStatements(
       periodStartDate.setUTCDate(periodStartDate.getUTCDate() + 1);
       periodStart = periodStartDate.toISOString().slice(0, 10);
     }
+
+    // Asegurar que las cuotas 2..N vencidas hasta la fecha de cierre estén devengadas
+    await processDueInstallments(env.DB, closingDate, userId);
 
     // Consumos directos en 1 pago vs compras en cuotas registradas en el período (sin duplicar contablemente)
     const chargesRes = await env.DB.prepare(
@@ -361,7 +391,18 @@ export async function handleStatements(
 
     const payments = (
       await env.DB.prepare(
-        "SELECT * FROM statement_payments WHERE statement_id = ? ORDER BY date DESC, created_at DESC",
+        `SELECT sp.*,
+                fa.name AS from_account_name,
+                CASE
+                  WHEN sp.amount_cents >= s.total_due_cents THEN 'full'
+                  WHEN sp.amount_cents = s.minimum_due_cents THEN 'minimum'
+                  ELSE 'partial'
+                END AS payment_type
+         FROM statement_payments sp
+         JOIN credit_card_statements s ON sp.statement_id = s.id
+         LEFT JOIN accounts fa ON sp.from_account_id = fa.id
+         WHERE sp.statement_id = ?
+         ORDER BY sp.date DESC, sp.created_at DESC`,
       )
         .bind(statementId)
         .all()

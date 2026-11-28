@@ -116,6 +116,8 @@ export interface Transaction {
   updatedAt: string;
   // Para transferencias
   toAccountId?: string;
+  toAmount?: number; // Monto acreditado en la moneda de destino (transferencia o meta multimoneda)
+  toAmountCents?: number;
   // Vinculación con meta de ahorro
   goalId?: string;
   // Vinculación con compras en cuotas (tarjetas de crédito)
@@ -158,6 +160,8 @@ export interface GoalContributionPayload {
   isDirectIncome?: boolean;
   categoryId?: string;
   amount: number;
+  fromAmount?: number; // Monto debitado de la cuenta de origen cuando su moneda difiere de la meta
+  toAmount?: number; // Monto acreditado en la meta
   note?: string;
   date?: string;
 }
@@ -165,6 +169,7 @@ export interface GoalContributionPayload {
 export interface GoalWithdrawPayload {
   accountId: string;
   amount: number;
+  toAmount?: number; // Monto acreditado en la cuenta destino cuando su moneda difiere de la meta
   note?: string;
   date?: string;
 }
@@ -384,17 +389,48 @@ export type AccentTheme =
   | "amber"
   | "rose";
 
+export interface SimulatorCloudData {
+  currency: Currency;
+  dollarType: "oficial" | "bolsa" | "blue";
+  customUsdRate: number | null;
+  customEurRate: number | null;
+  incomes: {
+    id: string;
+    sourceId?: string;
+    name: string;
+    amount: number;
+    currency?: Currency;
+    enabled: boolean;
+    color: string;
+  }[];
+  expenses: {
+    id: string;
+    sourceId?: string;
+    name: string;
+    amount: number;
+    currency?: Currency;
+    enabled: boolean;
+    tag?: "fixed" | "variable" | "savings";
+    color: string;
+  }[];
+  updatedAt?: string;
+}
+
 export interface UserSettings {
   userId: string;
   reminderTime: string; // Hora preferida del usuario "HH:mm" (ej: "09:00")
   theme: ThemeMode; // Modo claro/oscuro elegido por el usuario (por defecto "light")
   accentTheme?: AccentTheme; // Paleta de colores elegida por el usuario (por defecto "crimson")
+  simulatorData?: SimulatorCloudData | null; // Presupuesto simulado sincronizado en la nube
   updatedAt: string;
 }
 
 /** Campos editables de user_settings (se envía solo lo que cambia) */
 export type UserSettingsPatch = Partial<
-  Pick<UserSettings, "reminderTime" | "theme" | "accentTheme">
+  Pick<
+    UserSettings,
+    "reminderTime" | "theme" | "accentTheme" | "simulatorData"
+  >
 >;
 
 export interface RecurringProcessResult {

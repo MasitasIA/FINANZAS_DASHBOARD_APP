@@ -1,6 +1,7 @@
 import { Pressable, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Card, Typography } from "@/components/ui";
+import { useThemeStore } from "@/store/theme.store";
 import type { IconName, SavingsGoal } from "@/types";
 import { formatCurrency } from "@/utils/formatters";
 
@@ -10,6 +11,11 @@ interface GoalCardProps {
 }
 
 export function GoalCard({ goal, onPress }: GoalCardProps) {
+  const privacyMode = useThemeStore((s) => s.privacyMode);
+  const fmt = (val: number) =>
+    privacyMode
+      ? `${goal.currency} ••••••`
+      : formatCurrency(val, goal.currency);
   const progress = Math.min(
     (goal.currentAmount / goal.targetAmount) * 100,
     100
@@ -81,10 +87,10 @@ export function GoalCard({ goal, onPress }: GoalCardProps) {
         {/* Amounts */}
         <View className="flex-row flex-wrap justify-between gap-x-2 gap-y-1">
           <Typography variant="caption" numberOfLines={1}>
-            {formatCurrency(goal.currentAmount, goal.currency)} ahorrados
+            {fmt(goal.currentAmount)} ahorrados
           </Typography>
           <Typography variant="caption" numberOfLines={1}>
-            Meta: {formatCurrency(goal.targetAmount, goal.currency)}
+            Meta: {fmt(goal.targetAmount)}
           </Typography>
         </View>
       </Card>

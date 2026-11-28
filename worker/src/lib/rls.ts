@@ -140,11 +140,32 @@ export async function logSharedAudit(
 
 let legacyAlreadyClaimed = false;
 let sharedSchemaInitialized = false;
+const CURRENT_SCHEMA_VERSION = "2026-11-28-v4";
 
 export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
   if (sharedSchemaInitialized) return;
   try {
+    // ── Optimización Cold-Start [P1-02]: verificar versión del esquema en 1 sola lectura
+    try {
+      const metaRow = await db
+        .prepare("SELECT value FROM schema_meta WHERE key = 'version' LIMIT 1")
+        .first();
+      if (metaRow && metaRow.value === CURRENT_SCHEMA_VERSION) {
+        sharedSchemaInitialized = true;
+        return;
+      }
+    } catch {
+      // La tabla schema_meta aún no existe; continuar con la migración completa
+    }
+
     await db.batch([
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS schema_meta (
+          key        TEXT PRIMARY KEY,
+          value      TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`,
+      ),
       db.prepare(
         `CREATE TABLE IF NOT EXISTS shared_members (
           id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
@@ -153,7 +174,7 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
           owner_id      TEXT NOT NULL,
           user_id       TEXT NOT NULL,
           display_name  TEXT NOT NULL DEFAULT 'Usuario',
-          role          TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'editor')),
+          role          TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'editor', 'viewer')),
           created_at    TEXT NOT NULL DEFAULT (datetime('now')),
           UNIQUE(resource_type, resource_id, user_id)
         )`,
@@ -181,6 +202,10 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       db.prepare(
         `INSERT OR IGNORE INTO accounts (id, user_id, name, type, currency, balance, color, icon)
          VALUES ('direct-goal', 'system', 'Ingreso directo a meta', 'savings', 'ARS', 0, '#17b26a', 'piggy-bank')`,
+      ),
+      db.prepare(
+        `INSERT OR IGNORE INTO categories (id, name, icon, color, type, is_default)
+         VALUES ('cat-balance-adjustment', 'Ajuste de Saldo', 'scale-balance', '#64748b', 'expense', 1)`,
       ),
     ]);
 
@@ -226,10 +251,13 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
       "ALTER TABLE transactions ADD COLUMN category_name_snapshot TEXT",
       "ALTER TABLE transactions ADD COLUMN category_icon_snapshot TEXT",
       "ALTER TABLE transactions ADD COLUMN category_color_snapshot TEXT",
+      "ALTER TABLE transactions ADD COLUMN to_amount REAL",
+      "ALTER TABLE transactions ADD COLUMN to_amount_cents INTEGER",
       "ALTER TABLE savings_goals ADD COLUMN target_amount_cents INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE savings_goals ADD COLUMN current_amount_cents INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE recurring_expenses ADD COLUMN amount_cents INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE share_invites ADD COLUMN role TEXT NOT NULL DEFAULT 'editor'",
+      "ALTER TABLE user_settings ADD COLUMN simulator_data TEXT",
     ];
 
     for (const sql of alterStatements) {
@@ -393,62 +421,41 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
                END) / 100.0,
                updated_at = datetime('now')
            WHERE id = NEW.account_id
-             AND id != 'direct-goal'
-             AND (
-               user_id = NEW.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = NEW.user_id
-               )
-             );
+             AND id != 'direct-goal';
 
            UPDATE accounts
-           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER)),
-               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))) / 100.0,
+           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER)),
+               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))) / 100.0,
                updated_at = datetime('now')
            WHERE id = NEW.to_account_id
              AND NEW.to_account_id IS NOT NULL
-             AND NEW.type = 'transfer'
-             AND (
-               user_id = NEW.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = NEW.user_id
-               )
-             );
+             AND NEW.type = 'transfer';
 
            UPDATE savings_goals
            SET current_amount_cents = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
-                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
+                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                  ELSE 0
                END),
                current_amount = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
-                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
+                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                  ELSE 0
                END) / 100.0,
                status = CASE
                  WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
-                   WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                   WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                   WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
+                   WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                   WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                   WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                    ELSE 0
                  END) >= COALESCE(target_amount_cents, CAST(ROUND(target_amount * 100) AS INTEGER)) THEN 'completed'
                  ELSE 'active'
                END,
                updated_at = datetime('now')
            WHERE id = NEW.goal_id
-             AND NEW.goal_id IS NOT NULL
-             AND (
-               user_id = NEW.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'goal' AND sm.resource_id = savings_goals.id AND sm.user_id = NEW.user_id
-               )
-             );
+             AND NEW.goal_id IS NOT NULL;
          END`,
       ),
       db.prepare("DROP TRIGGER IF EXISTS update_balance_after_delete"),
@@ -471,62 +478,41 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
                END) / 100.0,
                updated_at = datetime('now')
            WHERE id = OLD.account_id
-             AND id != 'direct-goal'
-             AND (
-               user_id = OLD.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = OLD.user_id
-               )
-             );
+             AND id != 'direct-goal';
 
            UPDATE accounts
-           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER)),
-               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))) / 100.0,
+           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER)),
+               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))) / 100.0,
                updated_at = datetime('now')
            WHERE id = OLD.to_account_id
              AND OLD.to_account_id IS NOT NULL
-             AND OLD.type = 'transfer'
-             AND (
-               user_id = OLD.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = OLD.user_id
-               )
-             );
+             AND OLD.type = 'transfer';
 
            UPDATE savings_goals
            SET current_amount_cents = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
-                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
+                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                  ELSE 0
                END),
                current_amount = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
-                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
+                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                  ELSE 0
                END) / 100.0,
                status = CASE
                  WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
-                   WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                   WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                   WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
+                   WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                   WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                   WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                    ELSE 0
                  END) >= COALESCE(target_amount_cents, CAST(ROUND(target_amount * 100) AS INTEGER)) THEN 'completed'
                  ELSE 'active'
                END,
                updated_at = datetime('now')
            WHERE id = OLD.goal_id
-             AND OLD.goal_id IS NOT NULL
-             AND (
-               user_id = OLD.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'goal' AND sm.resource_id = savings_goals.id AND sm.user_id = OLD.user_id
-               )
-             );
+             AND OLD.goal_id IS NOT NULL;
          END`,
       ),
       db.prepare("DROP TRIGGER IF EXISTS update_balance_after_update"),
@@ -550,53 +536,32 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
                END) / 100.0,
                updated_at = datetime('now')
            WHERE id = OLD.account_id
-             AND id != 'direct-goal'
-             AND (
-               user_id = OLD.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = OLD.user_id
-               )
-             );
+             AND id != 'direct-goal';
 
            UPDATE accounts
-           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER)),
-               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))) / 100.0,
+           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER)),
+               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) - COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))) / 100.0,
                updated_at = datetime('now')
            WHERE id = OLD.to_account_id
              AND OLD.to_account_id IS NOT NULL
-             AND OLD.type = 'transfer'
-             AND (
-               user_id = OLD.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = OLD.user_id
-               )
-             );
+             AND OLD.type = 'transfer';
 
            UPDATE savings_goals
            SET current_amount_cents = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
-                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
+                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                  ELSE 0
                END),
                current_amount = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
-                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
-                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.amount_cents, CAST(ROUND(OLD.amount * 100) AS INTEGER))
+                 WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                 WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                  ELSE 0
                END) / 100.0,
                updated_at = datetime('now')
            WHERE id = OLD.goal_id
-             AND OLD.goal_id IS NOT NULL
-             AND (
-               user_id = OLD.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'goal' AND sm.resource_id = savings_goals.id AND sm.user_id = OLD.user_id
-               )
-             );
+             AND OLD.goal_id IS NOT NULL;
 
            -- Aplicar nuevos valores (NEW)
            UPDATE accounts
@@ -614,64 +579,48 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
                END) / 100.0,
                updated_at = datetime('now')
            WHERE id = NEW.account_id
-             AND id != 'direct-goal'
-             AND (
-               user_id = NEW.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = NEW.user_id
-               )
-             );
+             AND id != 'direct-goal';
 
            UPDATE accounts
-           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER)),
-               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))) / 100.0,
+           SET balance_cents = COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER)),
+               balance = (COALESCE(balance_cents, CAST(ROUND(balance * 100) AS INTEGER)) + COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))) / 100.0,
                updated_at = datetime('now')
            WHERE id = NEW.to_account_id
              AND NEW.to_account_id IS NOT NULL
-             AND NEW.type = 'transfer'
-             AND (
-               user_id = NEW.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'account' AND sm.resource_id = accounts.id AND sm.user_id = NEW.user_id
-               )
-             );
+             AND NEW.type = 'transfer';
 
            UPDATE savings_goals
            SET current_amount_cents = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
-                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
+                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                  ELSE 0
                END),
                current_amount = MAX(0, COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
-                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
+                 WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                 WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                  ELSE 0
                END) / 100.0,
                status = CASE
                  WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
-                   WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                   WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
-                   WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.amount_cents, CAST(ROUND(NEW.amount * 100) AS INTEGER))
+                   WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                   WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
+                   WHEN NEW.type = 'income' AND NEW.category_id = 'cat-savings' THEN -COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                    ELSE 0
                  END) >= COALESCE(target_amount_cents, CAST(ROUND(target_amount * 100) AS INTEGER)) THEN 'completed'
                  ELSE 'active'
                END,
                updated_at = datetime('now')
            WHERE id = NEW.goal_id
-             AND NEW.goal_id IS NOT NULL
-             AND (
-               user_id = NEW.user_id
-               OR EXISTS (
-                 SELECT 1 FROM shared_members sm
-                 WHERE sm.resource_type = 'goal' AND sm.resource_id = savings_goals.id AND sm.user_id = NEW.user_id
-               )
-             );
+             AND NEW.goal_id IS NOT NULL;
          END`,
       ),
+      db
+        .prepare(
+          "INSERT OR REPLACE INTO schema_meta (key, value, updated_at) VALUES ('version', ?, datetime('now'))",
+        )
+        .bind(CURRENT_SCHEMA_VERSION),
     ]);
     sharedSchemaInitialized = true;
   } catch {

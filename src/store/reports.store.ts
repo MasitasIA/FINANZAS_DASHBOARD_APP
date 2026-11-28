@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { Currency } from "@/types";
 
 export type ReportView = "monthly" | "consolidated" | "projection";
 export type ReportCategoryType = "expense" | "income";
@@ -8,12 +9,14 @@ interface ReportsState {
   reportView: ReportView;
   categoryType: ReportCategoryType;
   projectionScenario: ProjectionScenario;
+  currency: Currency;
   selectedYear: number;
   selectedMonth: number; // 1-12
 
   setReportView: (view: ReportView) => void;
   setCategoryType: (type: ReportCategoryType) => void;
   setProjectionScenario: (scenario: ProjectionScenario) => void;
+  setCurrency: (currency: Currency) => void;
   setYear: (year: number) => void;
   setMonth: (year: number, month: number) => void;
   prevYear: () => void;
@@ -28,12 +31,14 @@ export const useReportsStore = create<ReportsState>((set) => ({
   reportView: "monthly",
   categoryType: "expense",
   projectionScenario: "realistic",
+  currency: "ARS",
   selectedYear: now.getFullYear(),
   selectedMonth: now.getMonth() + 1,
 
   setReportView: (reportView) => set({ reportView }),
   setCategoryType: (categoryType) => set({ categoryType }),
   setProjectionScenario: (projectionScenario) => set({ projectionScenario }),
+  setCurrency: (currency) => set({ currency }),
   setYear: (selectedYear) => set({ selectedYear }),
   setMonth: (selectedYear, selectedMonth) =>
     set({ selectedYear, selectedMonth }),

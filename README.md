@@ -88,9 +88,6 @@ Aplicación móvil multi-usuario de finanzas personales desarrollada con **React
   - **Backend Serverless Modular**: Worker refactorizado y desacoplado en módulos especializados (`lib/` para auth, RLS, rate limiting, sanitización; `routes/` para cada dominio: cuentas, transacciones, metas, gastos automáticos, cuotas, presupuestos, reportes, usuarios y estadísticas).
 - **Actualizaciones OTA Automáticas (`expo-updates` + EAS Workflows)**:
   - Descarga actualizaciones en segundo plano desde el canal `production` y muestra un banner superior (`"Nueva versión descargada y lista — Actualizar ahora"`) sin requerir reinstalar el APK para cambios de JS/UI.
-- **Modo Offline / Mock integrado con Tree-Shaking**:
-  - Puedes ejecutar y probar toda la aplicación de inmediato sin desplegar ningún backend (`EXPO_PUBLIC_USE_MOCK=true`).
-  - En compilaciones para producción, el motor mock de más de 1.200 líneas se excluye automáticamente del paquete mediante importaciones dinámicas asíncronas.
 
 ---
 
@@ -132,27 +129,7 @@ cp .env.example .env
 
 ---
 
-## 🧪 Opción A: Probar en Modo Mock (Sin Backend)
-
-En tu archivo `.env`, asegúrate de tener:
-
-```env
-EXPO_PUBLIC_USE_MOCK=true
-```
-
-Inicia la aplicación:
-
-```bash
-# Versión Web
-npm run web
-
-# O para Android / iOS:
-npx expo start --clear
-```
-
----
-
-## ☁️ Opción B: Conectar con Cloudflare D1 + Worker
+## ☁️ Conectar con Cloudflare D1 + Worker
 
 ### 1. Iniciar sesión en Cloudflare Wrangler
 
@@ -172,11 +149,18 @@ npm run d1:init
 npm run worker:deploy
 ```
 
-### 4. Configurar `.env` para usar el Backend Real
+### 4. Configurar `.env` y ejecutar la app
 
 ```env
-EXPO_PUBLIC_USE_MOCK=false
 EXPO_PUBLIC_API_URL=https://finanzas-worker.tu-subdominio.workers.dev
+```
+
+```bash
+# Versión Web
+npm run web
+
+# O para Android / iOS:
+npx expo start --clear
 ```
 
 ---

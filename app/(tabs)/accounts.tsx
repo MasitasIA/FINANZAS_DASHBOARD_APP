@@ -8,11 +8,16 @@ import { AccountCard } from "@/components/accounts/AccountCard";
 import { JoinWithCodeModal } from "@/components/shared/ShareModals";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useGoals } from "@/hooks/useGoals";
+import { useThemeStore } from "@/store/theme.store";
+import type { Currency } from "@/types";
 import { formatCurrency } from "@/utils/formatters";
 import { useAppTheme } from "@/theme/useAppTheme";
 
 export default function AccountsScreen() {
   const { colors } = useAppTheme();
+  const privacyMode = useThemeStore((s) => s.privacyMode);
+  const fmt = (val: number, curr: Currency) =>
+    privacyMode ? `${curr} ••••••` : formatCurrency(val, curr);
   const { data, isLoading, error, refetch } = useAccounts();
   const { data: goalsData } = useGoals();
   const [joinVisible, setJoinVisible] = useState(false);
@@ -179,11 +184,11 @@ export default function AccountsScreen() {
                     adjustsFontSizeToFit
                     className="text-lg font-bold text-success-500 mt-0.5"
                   >
-                    {formatCurrency(item.available, item.currency)}
+                    {fmt(item.available, item.currency)}
                   </Typography>
                   {item.savedInGoals > 0 && (
                     <Typography variant="caption" muted className="text-[10px] mt-0.5">
-                      Cuentas: {formatCurrency(item.bankBalance, item.currency)} • Metas: {formatCurrency(item.savedInGoals, item.currency)}
+                      Cuentas: {fmt(item.bankBalance, item.currency)} • Metas: {fmt(item.savedInGoals, item.currency)}
                     </Typography>
                   )}
                 </View>
@@ -197,7 +202,7 @@ export default function AccountsScreen() {
                     adjustsFontSizeToFit
                     className="text-lg font-bold text-warning-500 mt-0.5"
                   >
-                    {formatCurrency(item.debt, item.currency)}
+                    {fmt(item.debt, item.currency)}
                   </Typography>
                 </View>
               </View>
@@ -215,7 +220,7 @@ export default function AccountsScreen() {
                     </Typography>
                   </View>
                   <Typography className="text-xs font-semibold text-text-primary">
-                    +{formatCurrency(item.savedInGoals, item.currency)}
+                    +{fmt(item.savedInGoals, item.currency)}
                   </Typography>
                 </View>
               )}
@@ -236,7 +241,7 @@ export default function AccountsScreen() {
                     item.net >= 0 ? "text-text-primary" : "text-danger-500"
                   }`}
                 >
-                  {formatCurrency(item.net, item.currency)}
+                  {fmt(item.net, item.currency)}
                 </Typography>
               </View>
             </Card>

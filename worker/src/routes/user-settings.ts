@@ -1,5 +1,10 @@
 import { error, success } from "../lib/response";
 import {
+  sanitizeText,
+  sanitizeIdentifier,
+  sanitizeColor,
+  sanitizeCurrency,
+  sanitizeAmount,
   sanitizeTime,
   sanitizeTheme,
   sanitizeAccentTheme,
@@ -7,6 +12,122 @@ import {
   type ValidAccentTheme,
 } from "../lib/sanitize";
 import type { Env, AuthenticatedUser } from "../types";
+
+export interface SanitizedSimulatorPayload {
+  currency: "ARS" | "USD" | "EUR";
+  dollarType: "oficial" | "bolsa" | "blue";
+  customUsdRate: number | null;
+  customEurRate: number | null;
+  incomes: {
+    id: string;
+    sourceId?: string;
+    name: string;
+    amount: number;
+    currency: "ARS" | "USD" | "EUR";
+    enabled: boolean;
+    color: string;
+  }[];
+  expenses: {
+    id: string;
+    sourceId?: string;
+    name: string;
+    amount: number;
+    currency: "ARS" | "USD" | "EUR";
+    enabled: boolean;
+    tag?: "fixed" | "variable" | "savings";
+    color: string;
+  }[];
+  updatedAt?: string;
+}
+
+export function parseStoredSimulatorData(
+  raw: unknown,
+): SanitizedSimulatorPayload | null {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return sanitizeSimulatorData(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeSimulatorData(
+  input: any,
+): SanitizedSimulatorPayload | null {
+  if (!input || typeof input !== "object") return null;
+  if (!Array.isArray(input.incomes) || !Array.isArray(input.expenses)) {
+    return null;
+  }
+
+  const currency = sanitizeCurrency(input.currency);
+  const validDollarTypes = ["oficial", "bolsa", "blue"] as const;
+  const dollarType: "oficial" | "bolsa" | "blue" = validDollarTypes.includes(
+    input.dollarType,
+  )
+    ? input.dollarType
+    : "oficial";
+
+  const customUsdRate =
+    input.customUsdRate != null
+      ? sanitizeAmount(input.customUsdRate, false, false)
+      : null;
+  const customEurRate =
+    input.customEurRate != null
+      ? sanitizeAmount(input.customEurRate, false, false)
+      : null;
+
+  const sanitizeItems = (
+    list: any[],
+    kind: "income" | "expense",
+  ) => {
+    const validTags = ["fixed", "variable", "savings"] as const;
+    return list.slice(0, 120).map((item, idx) => {
+      const id =
+        sanitizeText(item?.id, 64) ||
+        `sim-${kind === "income" ? "inc" : "exp"}-${idx}`;
+      const rawSource = item?.sourceId ? sanitizeText(item.sourceId, 64) : "";
+      const name =
+        sanitizeText(item?.name, 80) ||
+        (kind === "income" ? "Ingreso simulado" : "Gasto simulado");
+      const amount = sanitizeAmount(item?.amount, false, true) ?? 0;
+      const itemCurr = sanitizeCurrency(item?.currency || currency);
+      const enabled = item?.enabled !== false;
+      const color = sanitizeColor(
+        item?.color,
+        kind === "income" ? "#17b26a" : "#e23d28",
+      );
+      const tag =
+        kind === "expense" && validTags.includes(item?.tag)
+          ? (item.tag as "fixed" | "variable" | "savings")
+          : kind === "expense"
+            ? "variable"
+            : undefined;
+
+      return {
+        id,
+        ...(rawSource ? { sourceId: rawSource } : {}),
+        name,
+        amount,
+        currency: itemCurr,
+        enabled,
+        ...(tag ? { tag } : {}),
+        color,
+      };
+    });
+  };
+
+  return {
+    currency,
+    dollarType,
+    customUsdRate,
+    customEurRate,
+    incomes: sanitizeItems(input.incomes, "income"),
+    expenses: sanitizeItems(input.expenses, "expense"),
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 export async function handleUserSettings(
   request: Request,
@@ -30,6 +151,7 @@ export async function handleUserSettings(
       reminderTime: row ? String(row.reminder_time || "09:00") : "09:00",
       theme: sanitizeTheme(row?.theme) ?? "light",
       accentTheme: sanitizeAccentTheme(row?.accent_theme) ?? "crimson",
+      simulatorData: parseStoredSimulatorData(row?.simulator_data),
       updatedAt: row
         ? String(row.updated_at)
         : new Date().toISOString(),
@@ -46,9 +168,10 @@ export async function handleUserSettings(
     const hasReminder = parsed.data?.reminderTime !== undefined;
     const hasTheme = parsed.data?.theme !== undefined;
     const hasAccent = parsed.data?.accentTheme !== undefined;
-    if (!hasReminder && !hasTheme && !hasAccent) {
+    const hasSimulator = parsed.data?.simulatorData !== undefined;
+    if (!hasReminder && !hasTheme && !hasAccent && !hasSimulator) {
       return error(
-        "Debes enviar reminderTime, theme y/o accentTheme",
+        "Debes enviar reminderTime, theme, accentTheme y/o simulatorData",
         400,
       );
     }
@@ -83,24 +206,36 @@ export async function handleUserSettings(
       }
     }
 
+    let simulatorDataJson: string | null = null;
+    if (hasSimulator) {
+      const cleanSim = sanitizeSimulatorData(parsed.data?.simulatorData);
+      if (!cleanSim) {
+        return error("Formato de datos del simulador inválido", 400);
+      }
+      simulatorDataJson = JSON.stringify(cleanSim);
+    }
+
     // Los campos no enviados (null) conservan su valor actual / por defecto
     await env.DB.prepare(
-      `INSERT INTO user_settings (user_id, reminder_time, theme, accent_theme, updated_at)
-       VALUES (?, COALESCE(?, '09:00'), COALESCE(?, 'light'), COALESCE(?, 'crimson'), datetime('now'))
+      `INSERT INTO user_settings (user_id, reminder_time, theme, accent_theme, simulator_data, updated_at)
+       VALUES (?, COALESCE(?, '09:00'), COALESCE(?, 'light'), COALESCE(?, 'crimson'), ?, datetime('now'))
        ON CONFLICT(user_id) DO UPDATE SET
-         reminder_time = COALESCE(?, user_settings.reminder_time),
-         theme         = COALESCE(?, user_settings.theme),
-         accent_theme  = COALESCE(?, user_settings.accent_theme),
-         updated_at    = datetime('now')`,
+         reminder_time  = COALESCE(?, user_settings.reminder_time),
+         theme          = COALESCE(?, user_settings.theme),
+         accent_theme   = COALESCE(?, user_settings.accent_theme),
+         simulator_data = COALESCE(?, user_settings.simulator_data),
+         updated_at     = datetime('now')`,
     )
       .bind(
         userId,
         reminderTime,
         theme,
         accentTheme,
+        simulatorDataJson,
         reminderTime,
         theme,
         accentTheme,
+        simulatorDataJson,
       )
       .run();
 
@@ -118,6 +253,7 @@ export async function handleUserSettings(
       theme: sanitizeTheme(updated?.theme) ?? theme ?? "light",
       accentTheme:
         sanitizeAccentTheme(updated?.accent_theme) ?? accentTheme ?? "crimson",
+      simulatorData: parseStoredSimulatorData(updated?.simulator_data),
       updatedAt: updated
         ? String(updated.updated_at)
         : new Date().toISOString(),

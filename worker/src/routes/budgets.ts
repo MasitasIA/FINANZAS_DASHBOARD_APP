@@ -109,7 +109,9 @@ export async function handleBudgets(
     const body = parsed.data;
 
     const categoryId = sanitizeIdentifier(body.categoryId);
-    if (!categoryId) return error("La categoría es obligatoria", 400);
+    if (!categoryId || categoryId === "cat-balance-adjustment") {
+      return error("La categoría es inválida o es de uso interno del sistema", 400);
+    }
 
     const category = await env.DB.prepare(
       "SELECT id FROM categories WHERE id = ? AND (user_id IS NULL OR user_id = ?)",

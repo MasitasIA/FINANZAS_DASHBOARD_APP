@@ -288,7 +288,23 @@ export async function handleAccounts(
 
   if (path.startsWith("/accounts/") && method === "DELETE") {
     const id = sanitizeIdentifier(path.split("/")[2]);
+    // Verificar que el usuario sea propietario de la cuenta antes de eliminarla
+    const owned = await env.DB.prepare(
+      "SELECT id FROM accounts WHERE id = ? AND user_id = ?",
+    )
+      .bind(id, userId)
+      .first();
+    if (!owned) return error("Cuenta no encontrada o no eres el propietario", 404);
+
+    // [P0-03] Desvincular to_account_id y goal_id antes de eliminar la cuenta para que ON DELETE CASCADE
+    // en transactions no revierta retroactivamente transferencias en otras cuentas ni vacíe metas de ahorro.
     await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE transactions SET to_account_id = NULL, goal_id = NULL WHERE account_id = ?",
+      ).bind(id),
+      env.DB.prepare(
+        "UPDATE transactions SET to_account_id = NULL WHERE to_account_id = ?",
+      ).bind(id),
       env.DB.prepare(
         "DELETE FROM shared_members WHERE resource_type = 'account' AND resource_id = ? AND owner_id = ?",
       ).bind(id, userId),

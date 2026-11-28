@@ -4,9 +4,6 @@ import { api } from "@/lib/api";
 import { useOfflineQueueStore } from "@/store/offline-queue.store";
 import type { ApiResponse, PaginatedResponse, Transaction } from "@/types";
 
-const USE_MOCK = process.env.EXPO_PUBLIC_USE_MOCK === "true";
-const getMock = () => import("@/lib/mock/handlers");
-
 export interface TransactionFilters {
   accountId?:  string;
   categoryId?: string;
@@ -22,8 +19,6 @@ export const transactionsService = {
   list: async (
     filters: TransactionFilters = {}
   ): Promise<PaginatedResponse<Transaction>> => {
-    if (USE_MOCK) return (await getMock()).mockTransactionHandlers.list(filters);
-
     const params = new URLSearchParams();
     Object.entries(filters).forEach(([k, v]) => {
       if (v !== undefined) params.set(k, String(v));
@@ -35,16 +30,12 @@ export const transactionsService = {
   },
 
   get: async (id: string): Promise<ApiResponse<Transaction>> => {
-    if (USE_MOCK) return (await getMock()).mockTransactionHandlers.get(id);
     return api.get<ApiResponse<Transaction>>(`/transactions/${id}`);
   },
 
   create: async (
     data: Omit<Transaction, "id" | "createdAt" | "updatedAt">,
   ): Promise<ApiResponse<Transaction>> => {
-    if (USE_MOCK)
-      return (await getMock()).mockTransactionHandlers.create(data);
-
     const idempotencyKey =
       data.idempotencyKey ||
       `tx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -157,12 +148,10 @@ export const transactionsService = {
     id: string,
     data: Partial<Omit<Transaction, "id" | "createdAt" | "updatedAt">>
   ): Promise<ApiResponse<Transaction>> => {
-    if (USE_MOCK) return (await getMock()).mockTransactionHandlers.update(id, data);
     return api.patch<ApiResponse<Transaction>>(`/transactions/${id}`, data);
   },
 
   delete: async (id: string): Promise<ApiResponse<null>> => {
-    if (USE_MOCK) return (await getMock()).mockTransactionHandlers.delete(id);
     return api.delete<ApiResponse<null>>(`/transactions/${id}`);
   },
 };

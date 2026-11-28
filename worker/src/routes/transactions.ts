@@ -245,9 +245,20 @@ export async function handleTransactions(
         ? Math.round(Number(body.amountCents))
         : Math.round(amount * 100);
 
+    const parsedToAmount =
+      body.toAmount != null ? sanitizeAmount(body.toAmount, false, false) : null;
+    const toAmountCents =
+      body.toAmountCents != null
+        ? Math.round(Number(body.toAmountCents))
+        : parsedToAmount != null
+          ? Math.round(parsedToAmount * 100)
+          : null;
+    const toAmount =
+      toAmountCents != null ? toAmountCents / 100 : parsedToAmount;
+
     await env.DB.prepare(
-      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, to_account_id, goal_id, idempotency_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, to_account_id, to_amount, to_amount_cents, goal_id, idempotency_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -263,15 +274,17 @@ export async function handleTransactions(
         note,
         date,
         toAccountId,
+        toAmount,
+        toAmountCents,
         goalId,
         idempotencyKey,
       )
       .run();
 
     const created = await env.DB.prepare(
-      "SELECT * FROM transactions WHERE id = ? AND user_id = ?",
+      "SELECT * FROM transactions WHERE id = ?",
     )
-      .bind(id, userId)
+      .bind(id)
       .first();
     return success(toCamelCaseTransaction(created), 201);
   }
@@ -279,16 +292,55 @@ export async function handleTransactions(
   if (path.startsWith("/transactions/") && method === "GET") {
     const id = sanitizeIdentifier(path.split("/")[2]);
     const row = await env.DB.prepare(
-      "SELECT * FROM transactions WHERE id = ? AND user_id = ?",
+      "SELECT * FROM transactions WHERE id = ?",
     )
-      .bind(id, userId)
+      .bind(id)
       .first();
     if (!row) return error("Transacción no encontrada", 404);
+
+    const canRead =
+      row.user_id === userId ||
+      (row.account_id &&
+        row.account_id !== "direct-goal" &&
+        (await verifyAccountOwnership(env.DB, String(row.account_id), userId))) ||
+      (row.goal_id &&
+        (await verifyGoalOwnership(env.DB, String(row.goal_id), userId)));
+    if (!canRead) return error("Transacción no encontrada", 404);
+
     return success(toCamelCaseTransaction(row));
   }
 
   if (path.startsWith("/transactions/") && method === "PATCH") {
     const id = sanitizeIdentifier(path.split("/")[2]);
+    const existing = await env.DB.prepare(
+      "SELECT * FROM transactions WHERE id = ?",
+    )
+      .bind(id)
+      .first();
+    if (!existing) return error("Transacción no encontrada", 404);
+
+    // [P0-02] Verificar permisos de escritura sobre la cuenta o meta vinculada
+    let canWrite = false;
+    if (existing.account_id && existing.account_id !== "direct-goal") {
+      canWrite = await verifyAccountWriteAccess(
+        env.DB,
+        String(existing.account_id),
+        userId,
+      );
+    } else if (existing.goal_id) {
+      canWrite = await verifyGoalWriteAccess(
+        env.DB,
+        String(existing.goal_id),
+        userId,
+      );
+    }
+    if (!canWrite) {
+      return error(
+        "Acceso denegado: no tienes permisos de edición sobre este movimiento",
+        403,
+      );
+    }
+
     const parsed = await parseSafeJsonBody(request);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
@@ -316,6 +368,16 @@ export async function handleTransactions(
       fields.push("amount = ?", "amount_cents = ?");
       values.push(amount, amountCents);
     }
+    if (body.toAmount !== undefined) {
+      const toAmount =
+        body.toAmount != null
+          ? sanitizeAmount(body.toAmount, false, false)
+          : null;
+      const toAmountCents =
+        toAmount != null ? Math.round(toAmount * 100) : null;
+      fields.push("to_amount = ?", "to_amount_cents = ?");
+      values.push(toAmount, toAmountCents);
+    }
     if (body.date !== undefined) {
       fields.push("date = ?");
       values.push(sanitizeDate(body.date));
@@ -327,18 +389,29 @@ export async function handleTransactions(
 
     if (fields.length > 0) {
       fields.push("updated_at = datetime('now')");
-      values.push(id, userId);
+      values.push(id);
       await env.DB.prepare(
-        `UPDATE transactions SET ${fields.join(", ")} WHERE id = ? AND user_id = ?`,
+        `UPDATE transactions SET ${fields.join(", ")} WHERE id = ?`,
       )
         .bind(...values)
         .run();
+
+      if (existing.account_id && existing.account_id !== "direct-goal") {
+        await logSharedAudit(env.DB, {
+          resourceType: "account",
+          resourceId: String(existing.account_id),
+          userId,
+          userName: userDisplayName,
+          action: "tx_updated",
+          detail: `Editó movimiento "${sanitizeText(body.description ?? existing.description, 80)}"`,
+        });
+      }
     }
 
     const updated = await env.DB.prepare(
-      "SELECT * FROM transactions WHERE id = ? AND user_id = ?",
+      "SELECT * FROM transactions WHERE id = ?",
     )
-      .bind(id, userId)
+      .bind(id)
       .first();
     if (!updated) return error("Transacción no encontrada", 404);
     return success(toCamelCaseTransaction(updated));
@@ -346,11 +419,50 @@ export async function handleTransactions(
 
   if (path.startsWith("/transactions/") && method === "DELETE") {
     const id = sanitizeIdentifier(path.split("/")[2]);
-    await env.DB.prepare(
-      "DELETE FROM transactions WHERE id = ? AND user_id = ?",
+    const existing = await env.DB.prepare(
+      "SELECT * FROM transactions WHERE id = ?",
     )
-      .bind(id, userId)
+      .bind(id)
+      .first();
+    if (!existing) return error("Transacción no encontrada", 404);
+
+    // [P0-02] Verificar permiso de escritura sobre la cuenta o meta antes de eliminar
+    let canWrite = false;
+    if (existing.account_id && existing.account_id !== "direct-goal") {
+      canWrite = await verifyAccountWriteAccess(
+        env.DB,
+        String(existing.account_id),
+        userId,
+      );
+    } else if (existing.goal_id) {
+      canWrite = await verifyGoalWriteAccess(
+        env.DB,
+        String(existing.goal_id),
+        userId,
+      );
+    }
+    if (!canWrite) {
+      return error(
+        "Acceso denegado: no tienes permisos para eliminar este movimiento",
+        403,
+      );
+    }
+
+    await env.DB.prepare("DELETE FROM transactions WHERE id = ?")
+      .bind(id)
       .run();
+
+    if (existing.account_id && existing.account_id !== "direct-goal") {
+      await logSharedAudit(env.DB, {
+        resourceType: "account",
+        resourceId: String(existing.account_id),
+        userId,
+        userName: userDisplayName,
+        action: "tx_deleted",
+        detail: `Eliminó movimiento "${String(existing.description || "Movimiento")}"`,
+      });
+    }
+
     return success(null);
   }
 

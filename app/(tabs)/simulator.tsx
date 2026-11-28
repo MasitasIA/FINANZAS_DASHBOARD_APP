@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -23,11 +24,19 @@ import { useAppTheme } from "@/theme/useAppTheme";
 import { useThemeStore } from "@/store/theme.store";
 import {
   useSimulatorStore,
+  type ImportRealItemInput,
   type SimulatedExpenseTag,
   type SimulatedItem,
 } from "@/store/simulator.store";
 import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useInstallments } from "@/hooks/useInstallments";
+import { useAccounts } from "@/hooks/useAccounts";
+import { useExchangeRates } from "@/hooks/useExchangeRates";
+import {
+  convertCurrency,
+  getArsPerUnit,
+  type DollarType,
+} from "@/utils/exchange";
 import {
   formatCurrency,
   formatMoneyInput,
@@ -37,6 +46,12 @@ import {
 import type { Currency } from "@/types";
 
 const CURRENCIES: Currency[] = ["ARS", "USD", "EUR"];
+
+const DOLLAR_OPTIONS: { id: DollarType; label: string }[] = [
+  { id: "oficial", label: "Oficial" },
+  { id: "bolsa", label: "MEP" },
+  { id: "blue", label: "Blue" },
+];
 
 const TAG_LABELS: Record<
   SimulatedExpenseTag,
@@ -54,6 +69,12 @@ export default function BudgetSimulatorScreen() {
 
   const currency = useSimulatorStore((s) => s.currency);
   const setCurrency = useSimulatorStore((s) => s.setCurrency);
+  const dollarType = useSimulatorStore((s) => s.dollarType);
+  const setDollarType = useSimulatorStore((s) => s.setDollarType);
+  const customUsdRate = useSimulatorStore((s) => s.customUsdRate);
+  const setCustomUsdRate = useSimulatorStore((s) => s.setCustomUsdRate);
+  const customEurRate = useSimulatorStore((s) => s.customEurRate);
+  const setCustomEurRate = useSimulatorStore((s) => s.setCustomEurRate);
   const incomes = useSimulatorStore((s) => s.incomes);
   const expenses = useSimulatorStore((s) => s.expenses);
   const addIncome = useSimulatorStore((s) => s.addIncome);
@@ -66,6 +87,7 @@ export default function BudgetSimulatorScreen() {
   const removeExpense = useSimulatorStore((s) => s.removeExpense);
   const importItems = useSimulatorStore((s) => s.importItems);
   const resetSimulator = useSimulatorStore((s) => s.resetSimulator);
+  const cloudSyncStatus = useSimulatorStore((s) => s.cloudSyncStatus);
 
   // Modal para agregar/editar libremente un ingreso o gasto
   const [modalMode, setModalMode] = useState<"income" | "expense" | null>(null);
@@ -74,25 +96,69 @@ export default function BudgetSimulatorScreen() {
   const [itemAmountStr, setItemAmountStr] = useState("");
   const [itemTag, setItemTag] = useState<SimulatedExpenseTag>("variable");
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
 
   const { data: recurringData } = useRecurringExpenses();
   const { data: installmentsData } = useInstallments("active");
+  const { data: accountsData } = useAccounts();
+  const {
+    rates,
+    isLive: isLiveRate,
+    isFetching: isFetchingRates,
+    refetch: refetchRates,
+  } = useExchangeRates();
 
-  // Cálculos de simulación en tiempo real
+  const activeArsPerUsd = getArsPerUnit(
+    "USD",
+    rates,
+    dollarType,
+    customUsdRate,
+    customEurRate,
+  );
+  const activeArsPerEur = getArsPerUnit(
+    "EUR",
+    rates,
+    dollarType,
+    customUsdRate,
+    customEurRate,
+  );
+
+  const toDisplayAmount = useCallback(
+    (item: SimulatedItem): number =>
+      convertCurrency(
+        item.amount || 0,
+        item.currency ?? "ARS",
+        currency,
+        rates,
+        dollarType,
+        customUsdRate,
+        customEurRate,
+      ),
+    [currency, rates, dollarType, customUsdRate, customEurRate],
+  );
+
+  const hasMixedCurrencies = useMemo(() => {
+    const all = [...incomes, ...expenses];
+    return all.some((item) => (item.currency ?? "ARS") !== currency);
+  }, [incomes, expenses, currency]);
+
+  const showExchangeCard = currency !== "ARS" || hasMixedCurrencies;
+
+  // Cálculos de simulación en tiempo real (convertidos a la moneda activa)
   const totalIncome = useMemo(
     () =>
       incomes
         .filter((i) => i.enabled)
-        .reduce((acc, i) => acc + (i.amount || 0), 0),
-    [incomes],
+        .reduce((acc, i) => acc + toDisplayAmount(i), 0),
+    [incomes, toDisplayAmount],
   );
 
   const totalExpenses = useMemo(
     () =>
       expenses
         .filter((e) => e.enabled)
-        .reduce((acc, e) => acc + (e.amount || 0), 0),
-    [expenses],
+        .reduce((acc, e) => acc + toDisplayAmount(e), 0),
+    [expenses, toDisplayAmount],
   );
 
   const remainingBalance = totalIncome - totalExpenses;
@@ -101,11 +167,14 @@ export default function BudgetSimulatorScreen() {
 
   // Datos para gráfico circular de los gastos personalizados activos + margen libre
   const pieSlices = useMemo(() => {
-    const activeExp = expenses.filter((e) => e.enabled && e.amount > 0);
+    const activeExp = expenses
+      .filter((e) => e.enabled)
+      .map((e) => ({ ...e, displayAmount: toDisplayAmount(e) }))
+      .filter((e) => e.displayAmount > 0);
     const slices = activeExp.map((e) => ({
       id: e.id,
       label: e.name,
-      value: e.amount,
+      value: e.displayAmount,
       color: e.color,
     }));
 
@@ -118,7 +187,7 @@ export default function BudgetSimulatorScreen() {
       });
     }
     return slices;
-  }, [expenses, remainingBalance]);
+  }, [expenses, remainingBalance, toDisplayAmount]);
 
   const handleOpenAddModal = (mode: "income" | "expense") => {
     setModalMode(mode);
@@ -135,7 +204,7 @@ export default function BudgetSimulatorScreen() {
     setModalMode(mode);
     setEditingItemId(item.id);
     setItemName(item.name);
-    setItemAmountStr(numberToMoneyInput(item.amount));
+    setItemAmountStr(numberToMoneyInput(toDisplayAmount(item)));
     setItemTag(item.tag ?? "variable");
   };
 
@@ -146,19 +215,24 @@ export default function BudgetSimulatorScreen() {
 
     if (modalMode === "income") {
       if (editingItemId) {
-        updateIncome(editingItemId, { name: cleanName, amount: parsedAmount });
+        updateIncome(editingItemId, {
+          name: cleanName,
+          amount: parsedAmount,
+          currency,
+        });
       } else {
-        addIncome(cleanName, parsedAmount);
+        addIncome(cleanName, parsedAmount, currency);
       }
     } else if (modalMode === "expense") {
       if (editingItemId) {
         updateExpense(editingItemId, {
           name: cleanName,
           amount: parsedAmount,
+          currency,
           tag: itemTag,
         });
       } else {
-        addExpense(cleanName, parsedAmount, itemTag);
+        addExpense(cleanName, parsedAmount, itemTag, currency);
       }
     }
 
@@ -168,36 +242,66 @@ export default function BudgetSimulatorScreen() {
   const stepUnit = currency === "ARS" ? 10000 : 25;
 
   const handleImportRealCommitments = () => {
-    const recList = (recurringData?.data ?? []).filter(
-      (r) => r.isActive && r.currency === currency,
-    );
-    const incToImport = recList
-      .filter((r) => r.type === "income")
-      .map((r) => ({ name: r.name, amount: Math.round(r.amount) }));
+    const accountCurrencyMap = new Map<string, Currency>();
+    (accountsData?.data ?? []).forEach((acc) => {
+      accountCurrencyMap.set(acc.id, acc.currency);
+    });
 
-    const expToImport: {
-      name: string;
-      amount: number;
-      tag: SimulatedExpenseTag;
-    }[] = recList
+    const recList = (recurringData?.data ?? []).filter((r) => r.isActive);
+    const incToImport: ImportRealItemInput[] = recList
+      .filter((r) => r.type === "income")
+      .map((r) => ({
+        sourceId: `rec:${r.id}`,
+        name: r.name,
+        amount: r.amount,
+        currency: r.currency || "ARS",
+      }));
+
+    const expToImport: ImportRealItemInput[] = recList
       .filter((r) => r.type === "expense")
       .map((r) => ({
+        sourceId: `rec:${r.id}`,
         name: r.name,
-        amount: Math.round(r.amount),
+        amount: r.amount,
+        currency: r.currency || "ARS",
         tag: "fixed",
       }));
 
-    if (currency === "ARS") {
-      (installmentsData?.data ?? []).forEach((inst) => {
-        expToImport.push({
-          name: `Cuota: ${inst.description}`,
-          amount: Math.round(inst.installmentAmount),
-          tag: "fixed",
-        });
+    (installmentsData?.data ?? []).forEach((inst) => {
+      const cardCurrency = accountCurrencyMap.get(inst.accountId) ?? "ARS";
+      expToImport.push({
+        sourceId: `inst:${inst.id}`,
+        name: `Cuota: ${inst.description}`,
+        amount: inst.installmentAmount,
+        currency: cardCurrency,
+        tag: "fixed",
       });
+    });
+
+    if (incToImport.length === 0 && expToImport.length === 0) {
+      setImportFeedback("No tienes fijos ni cuotas activas para importar.");
+      return;
     }
 
-    importItems(incToImport, expToImport);
+    const res = importItems(incToImport, expToImport);
+    if (res.addedCount === 0 && res.updatedCount === 0) {
+      setImportFeedback(
+        "Tus ingresos, gastos fijos y cuotas reales ya están cargados y al día.",
+      );
+    } else {
+      const parts: string[] = [];
+      if (res.addedCount > 0) {
+        parts.push(
+          `${res.addedCount} ${res.addedCount === 1 ? "nuevo agregado" : "nuevos agregados"}`,
+        );
+      }
+      if (res.updatedCount > 0) {
+        parts.push(
+          `${res.updatedCount} ${res.updatedCount === 1 ? "actualizado" : "actualizados"}`,
+        );
+      }
+      setImportFeedback(`Sincronizado: ${parts.join(" • ")}.`);
+    }
   };
 
   return (
@@ -259,12 +363,28 @@ export default function BudgetSimulatorScreen() {
           <View className="flex-row items-center justify-between px-1">
             <View className="flex-row items-center gap-1.5">
               <MaterialCommunityIcons
-                name="content-save-check-outline"
+                name={
+                  cloudSyncStatus === "syncing"
+                    ? "cloud-sync-outline"
+                    : cloudSyncStatus === "error"
+                      ? "cloud-alert-outline"
+                      : "cloud-check-outline"
+                }
                 size={14}
-                color={colors.success[500]}
+                color={
+                  cloudSyncStatus === "syncing"
+                    ? colors.primary[500]
+                    : cloudSyncStatus === "error"
+                      ? colors.warning[500]
+                      : colors.success[500]
+                }
               />
               <Typography variant="caption" muted className="text-xs">
-                Se guarda en memoria automáticamente
+                {cloudSyncStatus === "syncing"
+                  ? "Sincronizando en la nube..."
+                  : cloudSyncStatus === "error"
+                    ? "Guardado local (se sincronizará al reconectar)"
+                    : "Sincronizado en la nube entre tus dispositivos"}
               </Typography>
             </View>
 
@@ -275,6 +395,116 @@ export default function BudgetSimulatorScreen() {
             </Pressable>
           </View>
         </View>
+
+        {/* ── Tarjeta Tipo de Cambio (visible al convertir o con monedas mixtas) ── */}
+        {showExchangeCard && (
+          <Card className="p-3.5 mb-4 gap-2.5 border border-primary-600/25">
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-2 flex-1 min-w-0">
+                <MaterialCommunityIcons
+                  name="currency-usd"
+                  size={17}
+                  color={colors.primary[500]}
+                />
+                <Typography
+                  variant="label"
+                  numberOfLines={1}
+                  className="text-xs flex-1"
+                >
+                  Tipo de cambio ({currency === "EUR" ? "EUR / ARS" : "USD / ARS"})
+                </Typography>
+              </View>
+
+              <Pressable
+                onPress={() => {
+                  setCustomUsdRate(null);
+                  setCustomEurRate(null);
+                  void refetchRates();
+                }}
+                className="flex-row items-center gap-1 px-2 py-1 rounded-lg bg-surface-700 shrink-0 active:opacity-75"
+              >
+                {isFetchingRates ? (
+                  <ActivityIndicator size="small" color={colors.primary[500]} />
+                ) : (
+                  <MaterialCommunityIcons
+                    name="refresh"
+                    size={13}
+                    color={colors.primary[600]}
+                  />
+                )}
+                <Typography className="text-[10px] font-bold text-primary-600">
+                  {customUsdRate || customEurRate
+                    ? "Usar actual"
+                    : isLiveRate
+                      ? "En vivo"
+                      : "Actualizar"}
+                </Typography>
+              </Pressable>
+            </View>
+
+            {/* Selector rápido Oficial / MEP / Blue cuando aplica USD */}
+            {currency !== "EUR" && (
+              <View className="flex-row bg-surface-900 p-1 rounded-xl border border-surface-600/70 gap-1">
+                {DOLLAR_OPTIONS.map((opt) => {
+                  const active = dollarType === opt.id && !customUsdRate;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      onPress={() => setDollarType(opt.id)}
+                      className={`flex-1 py-1.5 rounded-lg items-center ${
+                        active ? "bg-primary-600" : ""
+                      }`}
+                    >
+                      <Typography
+                        numberOfLines={1}
+                        className={`text-[11px] font-bold ${
+                          active ? "text-white" : "text-text-secondary"
+                        }`}
+                      >
+                        {opt.label}
+                      </Typography>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* Campo editable para simular cualquier cotización */}
+            <View className="flex-row items-center gap-2 bg-surface-900 px-3 py-2 rounded-xl border border-surface-600/70">
+              <Typography
+                variant="caption"
+                muted
+                className="text-xs font-semibold shrink-0"
+              >
+                {currency === "EUR" ? "1 EUR = $" : "1 USD = $"}
+              </Typography>
+              <TextInput
+                value={numberToMoneyInput(
+                  currency === "EUR" ? activeArsPerEur : activeArsPerUsd,
+                )}
+                onChangeText={(txt) => {
+                  const parsed = parseMoneyInput(formatMoneyInput(txt));
+                  if (isNaN(parsed) || parsed <= 0) return;
+                  if (currency === "EUR") {
+                    setCustomEurRate(parsed);
+                  } else {
+                    setCustomUsdRate(parsed);
+                  }
+                }}
+                keyboardType="decimal-pad"
+                style={{ minWidth: 0 }}
+                className="flex-1 text-sm font-bold text-text-primary py-0.5"
+              />
+              <Typography
+                variant="caption"
+                muted
+                className="text-[11px] shrink-0"
+              >
+                ARS
+              </Typography>
+            </View>
+          </Card>
+        )}
 
         {/* ── Tarjeta 1: Resultado de tu Simulación ── */}
         <Card className="p-4 mb-4 gap-3 border border-surface-600/80">
@@ -408,7 +638,11 @@ export default function BudgetSimulatorScreen() {
             </View>
           ) : (
             <View className="gap-2.5">
-              {incomes.map((inc) => (
+              {incomes.map((inc) => {
+                const displayAmount = toDisplayAmount(inc);
+                const originCurrency = inc.currency ?? "ARS";
+                const isConverted = originCurrency !== currency;
+                return (
                 <View
                   key={inc.id}
                   className={`bg-surface-900 p-3 rounded-2xl border gap-2 ${
@@ -420,7 +654,7 @@ export default function BudgetSimulatorScreen() {
                   <View className="flex-row items-center justify-between">
                     <Pressable
                       onPress={() => toggleIncome(inc.id)}
-                      className="flex-row items-center gap-2.5 flex-1 mr-2"
+                      className="flex-row items-center gap-2.5 flex-1 min-w-0 mr-2"
                     >
                       <MaterialCommunityIcons
                         name={
@@ -433,12 +667,31 @@ export default function BudgetSimulatorScreen() {
                           inc.enabled ? colors.success[500] : colors.text.muted
                         }
                       />
-                      <Typography
-                        numberOfLines={1}
-                        className="text-sm font-bold text-text-primary flex-1"
-                      >
-                        {inc.name}
-                      </Typography>
+                      <View className="flex-1 min-w-0">
+                        <Typography
+                          numberOfLines={1}
+                          className="text-sm font-bold text-text-primary"
+                        >
+                          {inc.name}
+                        </Typography>
+                        {(inc.sourceId || isConverted) && (
+                          <Typography
+                            variant="caption"
+                            muted
+                            numberOfLines={1}
+                            className="text-[10px]"
+                          >
+                            {[
+                              inc.sourceId ? "Real" : null,
+                              isConverted
+                                ? `Orig: ${formatCurrency(inc.amount, originCurrency)}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" • ")}
+                          </Typography>
+                        )}
+                      </View>
                     </Pressable>
 
                     <View className="flex-row items-center gap-1.5 shrink-0">
@@ -472,7 +725,11 @@ export default function BudgetSimulatorScreen() {
                     <Pressable
                       onPress={() =>
                         updateIncome(inc.id, {
-                          amount: Math.max(0, inc.amount - stepUnit),
+                          amount: Math.max(
+                            0,
+                            Math.round((displayAmount - stepUnit) * 100) / 100,
+                          ),
+                          currency,
                         })
                       }
                       className="w-9 h-9 rounded-xl bg-surface-800 border border-surface-600 items-center justify-center shrink-0 active:opacity-75"
@@ -485,21 +742,28 @@ export default function BudgetSimulatorScreen() {
                     </Pressable>
 
                     <TextInput
-                      value={numberToMoneyInput(inc.amount)}
+                      value={numberToMoneyInput(displayAmount)}
                       onChangeText={(txt) => {
                         const parsed = parseMoneyInput(formatMoneyInput(txt));
                         updateIncome(inc.id, {
-                          amount: isNaN(parsed) ? 0 : Math.round(parsed),
+                          amount: isNaN(parsed)
+                            ? 0
+                            : Math.round(parsed * 100) / 100,
+                          currency,
                         });
                       }}
-                      keyboardType="numeric"
+                      keyboardType="decimal-pad"
                       style={{ minWidth: 0 }}
                       className="flex-1 bg-surface-800 px-2.5 py-1.5 rounded-xl border border-surface-600 text-center text-sm font-bold text-success-500"
                     />
 
                     <Pressable
                       onPress={() =>
-                        updateIncome(inc.id, { amount: inc.amount + stepUnit })
+                        updateIncome(inc.id, {
+                          amount:
+                            Math.round((displayAmount + stepUnit) * 100) / 100,
+                          currency,
+                        })
                       }
                       className="w-9 h-9 rounded-xl bg-success-500/15 border border-success-500/40 items-center justify-center shrink-0 active:opacity-75"
                     >
@@ -511,7 +775,8 @@ export default function BudgetSimulatorScreen() {
                     </Pressable>
                   </View>
                 </View>
-              ))}
+                );
+              })}
             </View>
           )}
         </Card>
@@ -542,9 +807,12 @@ export default function BudgetSimulatorScreen() {
           ) : (
             <View className="gap-2.5">
               {expenses.map((exp) => {
+                const displayAmount = toDisplayAmount(exp);
+                const originCurrency = exp.currency ?? "ARS";
+                const isConverted = originCurrency !== currency;
                 const pct =
                   totalIncome > 0
-                    ? Math.round((exp.amount / totalIncome) * 100)
+                    ? Math.round((displayAmount / totalIncome) * 100)
                     : 0;
                 const tagInfo = TAG_LABELS[exp.tag ?? "variable"];
 
@@ -560,7 +828,7 @@ export default function BudgetSimulatorScreen() {
                     <View className="flex-row items-center justify-between">
                       <Pressable
                         onPress={() => toggleExpense(exp.id)}
-                        className="flex-row items-center gap-2.5 flex-1 mr-2"
+                        className="flex-row items-center gap-2.5 flex-1 min-w-0 mr-2"
                       >
                         <MaterialCommunityIcons
                           name={
@@ -571,7 +839,7 @@ export default function BudgetSimulatorScreen() {
                           size={20}
                           color={exp.enabled ? exp.color : colors.text.muted}
                         />
-                        <View className="flex-1">
+                        <View className="flex-1 min-w-0">
                           <Typography
                             numberOfLines={1}
                             className="text-sm font-bold text-text-primary"
@@ -581,9 +849,18 @@ export default function BudgetSimulatorScreen() {
                           <Typography
                             variant="caption"
                             muted
+                            numberOfLines={1}
                             className="text-[10px]"
                           >
-                            {tagInfo.label} • {pct}% del ingreso
+                            {[
+                              exp.sourceId ? "Real" : tagInfo.label.split(" / ")[0],
+                              `${pct}%`,
+                              isConverted
+                                ? `Orig: ${formatCurrency(exp.amount, originCurrency)}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" • ")}
                           </Typography>
                         </View>
                       </Pressable>
@@ -619,7 +896,12 @@ export default function BudgetSimulatorScreen() {
                       <Pressable
                         onPress={() =>
                           updateExpense(exp.id, {
-                            amount: Math.max(0, exp.amount - stepUnit),
+                            amount: Math.max(
+                              0,
+                              Math.round((displayAmount - stepUnit) * 100) /
+                                100,
+                            ),
+                            currency,
                           })
                         }
                         className="w-9 h-9 rounded-xl bg-surface-800 border border-surface-600 items-center justify-center shrink-0 active:opacity-75"
@@ -632,14 +914,17 @@ export default function BudgetSimulatorScreen() {
                       </Pressable>
 
                       <TextInput
-                        value={numberToMoneyInput(exp.amount)}
+                        value={numberToMoneyInput(displayAmount)}
                         onChangeText={(txt) => {
                           const parsed = parseMoneyInput(formatMoneyInput(txt));
                           updateExpense(exp.id, {
-                            amount: isNaN(parsed) ? 0 : Math.round(parsed),
+                            amount: isNaN(parsed)
+                              ? 0
+                              : Math.round(parsed * 100) / 100,
+                            currency,
                           });
                         }}
-                        keyboardType="numeric"
+                        keyboardType="decimal-pad"
                         style={{ minWidth: 0 }}
                         className="flex-1 bg-surface-800 px-2.5 py-1.5 rounded-xl border border-surface-600 text-center text-sm font-bold text-text-primary"
                       />
@@ -647,7 +932,10 @@ export default function BudgetSimulatorScreen() {
                       <Pressable
                         onPress={() =>
                           updateExpense(exp.id, {
-                            amount: exp.amount + stepUnit,
+                            amount:
+                              Math.round((displayAmount + stepUnit) * 100) /
+                              100,
+                            currency,
                           })
                         }
                         className="w-9 h-9 rounded-xl bg-primary-600/15 border border-primary-600/40 items-center justify-center shrink-0 active:opacity-75"
@@ -665,7 +953,7 @@ export default function BudgetSimulatorScreen() {
             </View>
           )}
 
-          {/* Botón opcional para importar compromisos reales como base editable */}
+          {/* Botón opcional para importar compromisos reales como base editable (sin duplicar) */}
           <Pressable
             onPress={handleImportRealCommitments}
             className="mt-1 bg-surface-900 border border-surface-600/80 py-2.5 px-3 rounded-2xl flex-row items-center justify-center gap-2 active:opacity-80"
@@ -675,10 +963,28 @@ export default function BudgetSimulatorScreen() {
               size={16}
               color={colors.primary[600]}
             />
-            <Typography className="text-xs font-semibold text-primary-600">
+            <Typography
+              numberOfLines={1}
+              className="text-xs font-semibold text-primary-600"
+            >
               Traer mis fijos y cuotas reales a la lista
             </Typography>
           </Pressable>
+
+          {importFeedback && (
+            <View className="flex-row items-center justify-between bg-primary-600/10 border border-primary-600/25 px-3 py-2 rounded-xl gap-2">
+              <Typography className="text-[11px] font-medium text-text-primary flex-1">
+                {importFeedback}
+              </Typography>
+              <Pressable onPress={() => setImportFeedback(null)}>
+                <MaterialCommunityIcons
+                  name="close"
+                  size={14}
+                  color={colors.text.muted}
+                />
+              </Pressable>
+            </View>
+          )}
         </Card>
       </ScrollView>
 

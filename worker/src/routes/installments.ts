@@ -6,9 +6,168 @@ import {
   sanitizeDate,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership } from "../lib/rls";
-import { toCamelCaseInstallment } from "../lib/formatters";
-import type { Env, AuthenticatedUser } from "../types";
+import { verifyAccountOwnership, verifyAccountWriteAccess } from "../lib/rls";
+import {
+  toCamelCaseInstallment,
+  splitInstallmentsCents,
+} from "../lib/formatters";
+import type { Env, AuthenticatedUser, D1DatabaseType } from "../types";
+
+/**
+ * Calcula la fecha de vencimiento de la cuota k (1-based) a partir de first_due_date (YYYY-MM-DD).
+ */
+function computeInstallmentDueDate(
+  firstDueDate: string,
+  installmentNumber: number,
+): string {
+  const parts = firstDueDate.split("-");
+  const baseYear = parseInt(parts[0] || "2026", 10);
+  const baseMonth0 = Math.max(0, parseInt(parts[1] || "1", 10) - 1);
+  const baseDay = Math.max(1, Math.min(28, parseInt(parts[2] || "1", 10)));
+
+  const targetMonthTotal = baseMonth0 + (installmentNumber - 1);
+  const targetYear = baseYear + Math.floor(targetMonthTotal / 12);
+  const targetMonth0 = targetMonthTotal % 12;
+
+  const daysInTargetMonth = new Date(
+    Date.UTC(targetYear, targetMonth0 + 1, 0),
+  ).getUTCDate();
+  const clampedDay = Math.min(baseDay, daysInTargetMonth);
+
+  return `${targetYear}-${String(targetMonth0 + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+/**
+ * Genera automáticamente las transacciones correspondientes a las cuotas 2..N
+ * cuyo mes/fecha de vencimiento ya llegó (`dueDate <= todayStr`).
+ * Garantiza distribución exacta de centavos (`splitInstallmentsCents`),
+ * idempotencia por `inst-${plan.id}-${k}` y cierre del plan a `'completed'`.
+ */
+export async function processDueInstallments(
+  db: D1DatabaseType,
+  todayStr?: string,
+  filterUserId?: string,
+): Promise<number> {
+  const localDate = todayStr || new Date().toISOString().slice(0, 10);
+  let query = `
+    SELECT i.*, a.currency AS account_currency,
+           t1.category_id AS initial_category_id,
+           t1.author_name AS initial_author_name
+    FROM credit_card_installments i
+    INNER JOIN accounts a ON i.account_id = a.id
+    LEFT JOIN transactions t1 ON i.transaction_id = t1.id
+    WHERE i.status = 'active'
+  `;
+  const params: any[] = [];
+  if (filterUserId) {
+    query += ` AND (i.user_id = ? OR EXISTS (
+      SELECT 1 FROM shared_members sm
+      WHERE sm.resource_type = 'account' AND sm.resource_id = i.account_id AND sm.user_id = ?
+    ))`;
+    params.push(filterUserId, filterUserId);
+  }
+
+  const rows = (
+    await db
+      .prepare(query)
+      .bind(...params)
+      .all()
+  ).results as any[];
+
+  let generatedCount = 0;
+
+  for (const plan of rows) {
+    const planId = String(plan.id);
+    const planUserId = String(plan.user_id);
+    const accountId = String(plan.account_id);
+    const totalCents = Math.round(Number(plan.total_amount_cents || 0));
+    const count = Math.max(1, Math.trunc(Number(plan.installments_count || 1)));
+    const firstDueDate = String(
+      plan.first_due_date || localDate,
+    ).slice(0, 10);
+
+    const schedule = splitInstallmentsCents(totalCents, count);
+
+    const existingRows = (
+      await db
+        .prepare(
+          "SELECT installment_number FROM transactions WHERE installment_id = ?",
+        )
+        .bind(planId)
+        .all()
+    ).results as any[];
+
+    const existingNums = new Set<number>(
+      existingRows.map((r) => Number(r.installment_number)),
+    );
+
+    const categoryId = String(plan.initial_category_id || "cat-other-exp");
+    const authorName = String(plan.initial_author_name || "Usuario");
+    const currency = String(plan.account_currency || "ARS");
+
+    for (let k = 1; k <= count; k++) {
+      if (existingNums.has(k)) continue;
+
+      const dueDateK = computeInstallmentDueDate(firstDueDate, k);
+      if (dueDateK > localDate) continue;
+
+      const idempotencyKey = `inst-${planId}-${k}`;
+      const dupCheck = await db
+        .prepare(
+          "SELECT id FROM transactions WHERE user_id = ? AND idempotency_key = ?",
+        )
+        .bind(planUserId, idempotencyKey)
+        .first();
+      if (dupCheck) {
+        existingNums.add(k);
+        continue;
+      }
+
+      const cuotaCents = schedule[k - 1] ?? Math.round(totalCents / count);
+      const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+
+      await db
+        .prepare(
+          `INSERT INTO transactions (
+             id, user_id, author_name, account_id, category_id, type,
+             amount, amount_cents, currency, description, date,
+             installment_id, installment_number, installments_total, idempotency_key
+           ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          txId,
+          planUserId,
+          authorName,
+          accountId,
+          categoryId,
+          cuotaCents / 100,
+          cuotaCents,
+          currency,
+          `${plan.description} (Cuota ${k}/${count})`,
+          dueDateK,
+          planId,
+          k,
+          count,
+          idempotencyKey,
+        )
+        .run();
+
+      existingNums.add(k);
+      generatedCount++;
+    }
+
+    if (existingNums.size >= count) {
+      await db
+        .prepare(
+          "UPDATE credit_card_installments SET status = 'completed' WHERE id = ?",
+        )
+        .bind(planId)
+        .run();
+    }
+  }
+
+  return generatedCount;
+}
 
 export async function handleInstallments(
   request: Request,
@@ -57,8 +216,12 @@ export async function handleInstallments(
     const accountId = sanitizeIdentifier(body.accountId);
     if (!accountId) return error("La cuenta de tarjeta es requerida", 400);
 
-    const hasAccess = await verifyAccountOwnership(env.DB, accountId, userId);
-    if (!hasAccess) return error("No tienes acceso a esta cuenta", 403);
+    const hasAccess = await verifyAccountWriteAccess(env.DB, accountId, userId);
+    if (!hasAccess)
+      return error(
+        "No tienes permisos de escritura en esta tarjeta de crédito",
+        403,
+      );
 
     const account = await env.DB.prepare(
       "SELECT * FROM accounts WHERE id = ?",
@@ -90,7 +253,8 @@ export async function handleInstallments(
 
     const totalAmountCents = Math.round(totalAmount * 100);
     const cashPriceCents = Math.round(cashPrice * 100);
-    const installmentAmountCents = Math.round(totalAmountCents / installmentsCount);
+    const schedule = splitInstallmentsCents(totalAmountCents, installmentsCount);
+    const installmentAmountCents = schedule[0];
     const firstDueDate = sanitizeDate(body.firstDueDate || new Date().toISOString().slice(0, 10));
 
     const installmentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
@@ -110,8 +274,8 @@ export async function handleInstallments(
         `INSERT INTO transactions (
            id, user_id, author_name, account_id, category_id, type,
            amount, amount_cents, currency, description, date,
-           installment_id, installment_number, installments_total
-         ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, 1, ?)`,
+           installment_id, installment_number, installments_total, idempotency_key
+         ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       ).bind(
         txId,
         userId,
@@ -125,6 +289,7 @@ export async function handleInstallments(
         firstDueDate,
         installmentId,
         installmentsCount,
+        `inst-${installmentId}-1`,
       ),
       env.DB.prepare(
         `INSERT INTO credit_card_installments (
@@ -146,9 +311,17 @@ export async function handleInstallments(
       ),
     ]);
 
+    // Si firstDueDate es de meses anteriores, procesar cuotas vencidas adicionales
+    await processDueInstallments(
+      env.DB,
+      new Date().toISOString().slice(0, 10),
+      userId,
+    );
+
     const created = await env.DB.prepare(
-      `SELECT i.*, 1 AS paid_installments_count,
-              (i.total_amount_cents - i.installment_amount_cents) AS remaining_amount_cents
+      `SELECT i.*,
+              (SELECT COUNT(*) FROM transactions t WHERE t.installment_id = i.id) AS paid_installments_count,
+              (i.total_amount_cents - (SELECT COALESCE(SUM(t.amount_cents), 0) FROM transactions t WHERE t.installment_id = i.id)) AS remaining_amount_cents
        FROM credit_card_installments i WHERE i.id = ?`,
     )
       .bind(installmentId)
@@ -161,12 +334,24 @@ export async function handleInstallments(
   if (path.startsWith("/installments/") && path.endsWith("/cancel") && method === "POST") {
     const id = sanitizeIdentifier(path.split("/")[2]);
     const row = await env.DB.prepare(
-      "SELECT * FROM credit_card_installments WHERE id = ? AND user_id = ?",
+      "SELECT * FROM credit_card_installments WHERE id = ?",
     )
-      .bind(id, userId)
+      .bind(id)
       .first();
 
     if (!row) return error("Plan de cuotas no encontrado", 404);
+
+    const canWrite = await verifyAccountWriteAccess(
+      env.DB,
+      String(row.account_id),
+      userId,
+    );
+    if (!canWrite) {
+      return error(
+        "No tienes permisos de escritura para cancelar este plan de cuotas",
+        403,
+      );
+    }
 
     await env.DB.prepare(
       "UPDATE credit_card_installments SET status = 'cancelled' WHERE id = ?",

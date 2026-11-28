@@ -13,6 +13,7 @@ import { router } from "expo-router";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useQueryClient } from "@tanstack/react-query";
 import { signOut } from "firebase/auth";
 import { Button, Card, ThemeToggle, Typography } from "@/components/ui";
 import { AccountCard } from "@/components/accounts/AccountCard";
@@ -20,14 +21,17 @@ import { GoalCard } from "@/components/goals/GoalCard";
 import { UserProfileModal } from "@/components/user/UserProfileModal";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useGoals, useSystemStats } from "@/hooks/useGoals";
+import { useInstallments } from "@/hooks/useInstallments";
 import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useBudgets, useSetBudget, useDeleteBudget } from "@/hooks/useBudgets";
 import { useCategories } from "@/hooks/useCategories";
+import { backupService } from "@/services/backup.service";
 import { auth } from "@/lib/firebase";
 import {
   formatCurrency,
   formatMoneyInput,
+  getLocalDateString,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
@@ -76,16 +80,24 @@ export default function DashboardScreen() {
     privacyMode ? `${curr} ••••••` : formatCurrency(amount, curr);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
+  const [backupLoading, setBackupLoading] = useState<
+    "csv" | "json" | "restore" | null
+  >(null);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const queryClient = useQueryClient();
   const { data: accountsData, isLoading: loadingAccounts } = useAccounts();
   const { data: goalsData, isLoading: loadingGoals } = useGoals();
+  const { data: installmentsData } = useInstallments();
   const { data: recurringData, isLoading: loadingRecurring } =
     useRecurringExpenses();
-  const { data: transactionsData } = useTransactions({ pageSize: 50 });
+  const { data: transactionsData } = useTransactions({ pageSize: 200 });
   const { data: budgetsData, isLoading: loadingBudgets } = useBudgets();
   const budgets = budgetsData?.data ?? [];
   const { data: categoriesData } = useCategories();
   const allCategories = categoriesData?.data ?? [];
-  const expenseCategories = allCategories.filter((c) => c.type === "expense");
+  const expenseCategories = allCategories.filter(
+    (c) => c.type === "expense" && c.id !== "cat-balance-adjustment",
+  );
   const setBudgetMutation = useSetBudget();
   const deleteBudgetMutation = useDeleteBudget();
 
@@ -143,6 +155,78 @@ export default function DashboardScreen() {
     () => transactionsData?.data ?? [],
     [transactionsData?.data],
   );
+  const installments = useMemo(
+    () => installmentsData?.data ?? [],
+    [installmentsData?.data],
+  );
+
+  async function handleExportCsv() {
+    try {
+      setBackupLoading("csv");
+      setBackupFeedback(null);
+      await backupService.exportTransactionsCsv(
+        transactions,
+        accounts,
+        allCategories,
+      );
+      setBackupFeedback("Archivo CSV exportado correctamente.");
+    } catch {
+      setBackupFeedback("No se pudo exportar el archivo CSV.");
+    } finally {
+      setBackupLoading(null);
+    }
+  }
+
+  async function handleExportJson() {
+    try {
+      setBackupLoading("json");
+      setBackupFeedback(null);
+      await backupService.exportJsonBackup({
+        version: appVersion,
+        exportedAt: new Date().toISOString(),
+        accounts,
+        transactions,
+        budgets,
+        goals,
+        recurringExpenses,
+        installments,
+      });
+      setBackupFeedback("Copia de seguridad JSON generada con éxito.");
+    } catch {
+      setBackupFeedback("No se pudo generar la copia de seguridad JSON.");
+    } finally {
+      setBackupLoading(null);
+    }
+  }
+
+  async function handleImportJson() {
+    try {
+      setBackupLoading("restore");
+      setBackupFeedback(null);
+      const parsed = await backupService.pickAndValidateBackupFile();
+      if (!parsed) {
+        setBackupLoading(null);
+        return;
+      }
+      const res = await backupService.restoreJsonBackup(parsed, {
+        accounts,
+        goals,
+        budgets,
+        recurringExpenses,
+        transactions,
+      });
+      await queryClient.invalidateQueries();
+      setBackupFeedback(
+        `Restauración completada (${res.restoredAccounts} cuentas, ${res.restoredGoals} metas, ${res.restoredTransactions} movs nuevos).`,
+      );
+    } catch (err: any) {
+      setBackupFeedback(
+        err?.message || "El archivo seleccionado no es un respaldo válido.",
+      );
+    } finally {
+      setBackupLoading(null);
+    }
+  }
 
   // Cuentas ordenadas por último uso (transacción reciente o fecha de actualización/creación)
   const sortedAccounts = useMemo(() => {
@@ -257,11 +341,11 @@ export default function DashboardScreen() {
 
   // Clasificación de Fondos: Disponible / Reservado / Comprometido
   const fundsClassification = useMemo(() => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalDateString();
     const now = new Date();
-    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0)
-      .toISOString()
-      .slice(0, 10);
+    const endOfMonth = getLocalDateString(
+      new Date(now.getFullYear(), now.getMonth() + 1, 0),
+    );
 
     const primaryCurr = displayCurrencies[0] || "ARS";
 
@@ -1212,6 +1296,78 @@ export default function DashboardScreen() {
                       %
                     </Typography>
                   </View>
+                </View>
+
+                {/* Copias de seguridad y exportación (CSV / JSON) */}
+                <View className="bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60 gap-2.5">
+                  <View className="flex-row items-center gap-2">
+                    <MaterialCommunityIcons
+                      name="cloud-sync-outline"
+                      size={18}
+                      color={colors.primary[600]}
+                    />
+                    <Typography variant="body" className="text-sm font-medium">
+                      Respaldo y exportación de datos
+                    </Typography>
+                  </View>
+
+                  <View className="flex-row gap-2">
+                    <Pressable
+                      onPress={handleExportCsv}
+                      disabled={backupLoading !== null}
+                      className="flex-1 flex-row items-center justify-center gap-1.5 bg-surface-800 border border-surface-600/80 py-2 px-2.5 rounded-xl active:bg-surface-700"
+                    >
+                      <MaterialCommunityIcons
+                        name="file-delimited-outline"
+                        size={15}
+                        color={colors.success[500]}
+                      />
+                      <Typography className="text-xs font-semibold text-text-primary">
+                        {backupLoading === "csv" ? "Exportando..." : "CSV (Excel)"}
+                      </Typography>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={handleExportJson}
+                      disabled={backupLoading !== null}
+                      className="flex-1 flex-row items-center justify-center gap-1.5 bg-surface-800 border border-surface-600/80 py-2 px-2.5 rounded-xl active:bg-surface-700"
+                    >
+                      <MaterialCommunityIcons
+                        name="code-json"
+                        size={15}
+                        color={colors.primary[500]}
+                      />
+                      <Typography className="text-xs font-semibold text-text-primary">
+                        {backupLoading === "json" ? "Generando..." : "Backup JSON"}
+                      </Typography>
+                    </Pressable>
+                  </View>
+
+                  <Pressable
+                    onPress={handleImportJson}
+                    disabled={backupLoading !== null}
+                    className="flex-row items-center justify-center gap-1.5 bg-primary-600/15 py-2 px-3 rounded-xl active:opacity-80"
+                  >
+                    <MaterialCommunityIcons
+                      name="database-import-outline"
+                      size={15}
+                      color={colors.primary[600]}
+                    />
+                    <Typography className="text-xs font-bold text-primary-600">
+                      {backupLoading === "restore"
+                        ? "Restaurando copia de seguridad..."
+                        : "Importar / Restaurar copia JSON"}
+                    </Typography>
+                  </Pressable>
+
+                  {backupFeedback && (
+                    <Typography
+                      variant="caption"
+                      className="text-center text-[11px] text-primary-600 font-medium"
+                    >
+                      {backupFeedback}
+                    </Typography>
+                  )}
                 </View>
 
                 {/* Botón de actualización OTA manual */}

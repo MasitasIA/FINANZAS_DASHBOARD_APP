@@ -17,11 +17,15 @@ import { useCreateInstallment } from "@/hooks/useInstallments";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useGoals } from "@/hooks/useGoals";
 import { useCategories } from "@/hooks/useCategories";
+import { useExchangeRates } from "@/hooks/useExchangeRates";
+import { convertCurrency } from "@/utils/exchange";
 import type { TransactionType, Currency, IconName } from "@/types";
 import { useAppTheme } from "@/theme/useAppTheme";
 import {
   formatCurrency,
   formatMoneyInput,
+  getLocalDateString,
+  numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
 
@@ -46,8 +50,11 @@ export default function NewTransactionScreen() {
   const [selectedToAccountId, setSelectedToAccountId] = useState<string | null>(
     params.toAccountId ?? null,
   );
+  const [toAmountStr, setToAmountStr] = useState<string>("");
   const [installmentsCount, setInstallmentsCount] = useState<number>(1);
   const [cashPrice, setCashPrice] = useState<string>("");
+
+  const { rates } = useExchangeRates();
 
   const { data: accountsData } = useAccounts();
   const accounts = accountsData?.data ?? [];
@@ -93,12 +100,38 @@ export default function NewTransactionScreen() {
   const isActionPending = isPending || createInstallmentMutation.isPending;
 
   const toAccount = accounts.find((a) => a.id === activeToAccountId);
+  const isCrossCurrencyTransfer = Boolean(
+    isTransfer && toAccount && toAccount.currency !== activeCurrency,
+  );
   const currentCategories = allCategories.filter(
-    (c) => c.type === type && c.id !== "cat-savings",
+    (c) =>
+      c.type === type &&
+      c.id !== "cat-savings" &&
+      c.id !== "cat-balance-adjustment",
   );
   const selectedCat =
     currentCategories.find((c) => c.id === selectedCategoryId) ??
     currentCategories[0];
+
+  const handleAmountChange = (txt: string) => {
+    const formatted = formatMoneyInput(txt);
+    setAmount(formatted);
+    if (isCrossCurrencyTransfer && toAccount) {
+      const num = parseMoneyInput(formatted);
+      if (!isNaN(num) && num > 0) {
+        const converted = convertCurrency(
+          num,
+          activeCurrency,
+          toAccount.currency,
+          rates,
+          "oficial",
+        );
+        setToAmountStr(numberToMoneyInput(converted));
+      } else {
+        setToAmountStr("");
+      }
+    }
+  };
 
   const handleTypeChange = (newType: TransactionType) => {
     setType(newType);
@@ -106,12 +139,19 @@ export default function NewTransactionScreen() {
       setSelectedGoalId(null);
     }
     const firstCat = allCategories.find(
-      (c) => c.type === newType && c.id !== "cat-savings",
+      (c) =>
+        c.type === newType &&
+        c.id !== "cat-savings" &&
+        c.id !== "cat-balance-adjustment",
     );
     setSelectedCategoryId(firstCat?.id ?? null);
   };
 
   const parsedAmount = parseMoneyInput(amount);
+  const parsedToAmount = isCrossCurrencyTransfer
+    ? parseMoneyInput(toAmountStr)
+    : parsedAmount;
+
   const isSubmitDisabled =
     !amount ||
     isNaN(parsedAmount) ||
@@ -119,7 +159,10 @@ export default function NewTransactionScreen() {
     (!activeAccountId && !isDirectGoalIncome) ||
     !selectedCat ||
     (isTransfer &&
-      (!activeToAccountId || activeToAccountId === activeAccountId));
+      (!activeToAccountId ||
+        activeToAccountId === activeAccountId ||
+        (isCrossCurrencyTransfer &&
+          (isNaN(parsedToAmount) || parsedToAmount <= 0))));
 
   const handleSubmit = () => {
     if (isSubmitDisabled || !selectedCat || !activeAccountId) return;
@@ -159,6 +202,8 @@ export default function NewTransactionScreen() {
       {
         type,
         amount: parsedAmount,
+        toAmount:
+          isTransfer && isCrossCurrencyTransfer ? parsedToAmount : undefined,
         description: finalDescription,
         note: trimmedDetail || undefined,
         accountId: isDirectGoalIncome ? "direct-goal" : activeAccountId,
@@ -166,7 +211,7 @@ export default function NewTransactionScreen() {
         toAccountId: isTransfer ? (activeToAccountId ?? undefined) : undefined,
         categoryId: selectedCat.id,
         currency: activeCurrency,
-        date: new Date().toISOString(),
+        date: getLocalDateString(),
       },
       {
         onSuccess: () => router.back(),
@@ -226,7 +271,7 @@ export default function NewTransactionScreen() {
             </View>
             <TextInput
               value={amount}
-              onChangeText={(txt) => setAmount(formatMoneyInput(txt))}
+              onChangeText={handleAmountChange}
               placeholder="0,00"
               placeholderTextColor={colors.text.muted}
               keyboardType="decimal-pad"
@@ -234,6 +279,41 @@ export default function NewTransactionScreen() {
               style={{ fontFamily: "Inter_700Bold" }}
             />
           </Card>
+
+          {/* ── Conversión multimoneda en transferencia ─────────── */}
+          {isCrossCurrencyTransfer && toAccount && (
+            <Card className="gap-2 border border-primary-600/30">
+              <View className="flex-row items-center justify-between">
+                <View className="flex-row items-center gap-1.5">
+                  <MaterialCommunityIcons
+                    name="swap-horizontal"
+                    size={18}
+                    color={colors.primary[500]}
+                  />
+                  <Typography variant="label">
+                    Importe que ingresa en destino ({toAccount.currency})
+                  </Typography>
+                </View>
+                <View className="px-2 py-0.5 rounded bg-primary-600/15">
+                  <Typography className="text-xs font-bold text-primary-600">
+                    {activeCurrency} → {toAccount.currency}
+                  </Typography>
+                </View>
+              </View>
+              <TextInput
+                value={toAmountStr}
+                onChangeText={(txt) => setToAmountStr(formatMoneyInput(txt))}
+                placeholder="0,00"
+                placeholderTextColor={colors.text.muted}
+                keyboardType="decimal-pad"
+                className="text-2xl font-bold text-primary-600"
+                style={{ fontFamily: "Inter_700Bold" }}
+              />
+              <Typography variant="caption" muted className="text-[11px]">
+                Calculado automáticamente según tipo de cambio oficial. Puedes ajustarlo al valor exacto de tu operación.
+              </Typography>
+            </Card>
+          )}
 
           {/* ── Plan de cuotas (solo para Tarjeta de Crédito) ──── */}
           {isCreditCard && (

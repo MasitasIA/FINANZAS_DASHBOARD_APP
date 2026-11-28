@@ -1,4 +1,5 @@
 import { error, success } from "../lib/response";
+import { sanitizeCurrency } from "../lib/sanitize";
 import type { Env, AuthenticatedUser } from "../types";
 
 export async function handleReports(
@@ -22,9 +23,10 @@ export async function handleReports(
     );
     const year = Math.min(2100, Math.max(2000, rawYear || new Date().getFullYear()));
     const month = Math.min(12, Math.max(1, rawMonth || new Date().getMonth() + 1));
+    const currency = sanitizeCurrency(url.searchParams.get("currency") || "ARS");
     const monthPattern = `${year}-${String(month).padStart(2, "0")}%`;
 
-    // Incluye transacciones normales + ingresos directos a metas que NO sean transferencias ('cat-savings')
+    // Incluye transacciones propias y de cuentas compartidas en la moneda solicitada
     const txRows = await env.DB.prepare(
       `SELECT t.*,
               COALESCE(t.category_name_snapshot, c.name) as cat_name,
@@ -32,12 +34,16 @@ export async function handleReports(
               COALESCE(t.category_icon_snapshot, c.icon) as cat_icon
        FROM transactions t
        LEFT JOIN categories c ON t.category_id = c.id
-       WHERE t.user_id = ?
+       WHERE (t.user_id = ? OR EXISTS (
+         SELECT 1 FROM shared_members sm
+         WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
+       ))
+         AND t.currency = ?
          AND t.date LIKE ?
          AND (t.category_id != 'cat-savings' OR t.category_id IS NULL)
          AND (t.goal_id IS NULL OR (t.type = 'income' AND t.category_id != 'cat-savings'))`,
     )
-      .bind(userId, monthPattern)
+      .bind(userId, userId, currency, monthPattern)
       .all();
 
     const txs = (txRows.results || []) as any[];
@@ -135,9 +141,10 @@ export async function handleReports(
       10,
     );
     const year = Math.min(2100, Math.max(2000, rawYear || new Date().getFullYear()));
+    const currency = sanitizeCurrency(url.searchParams.get("currency") || "ARS");
     const yearPattern = `${year}%`;
 
-    // Incluye transacciones normales + ingresos directos a metas que NO sean transferencias ('cat-savings')
+    // Incluye transacciones propias y de cuentas compartidas en la moneda solicitada
     const txRows = await env.DB.prepare(
       `SELECT t.*,
               COALESCE(t.category_name_snapshot, c.name) as cat_name,
@@ -145,12 +152,16 @@ export async function handleReports(
               COALESCE(t.category_icon_snapshot, c.icon) as cat_icon
        FROM transactions t
        LEFT JOIN categories c ON t.category_id = c.id
-       WHERE t.user_id = ?
+       WHERE (t.user_id = ? OR EXISTS (
+         SELECT 1 FROM shared_members sm
+         WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
+       ))
+         AND t.currency = ?
          AND t.date LIKE ?
          AND (t.category_id != 'cat-savings' OR t.category_id IS NULL)
          AND (t.goal_id IS NULL OR (t.type = 'income' AND t.category_id != 'cat-savings'))`,
     )
-      .bind(userId, yearPattern)
+      .bind(userId, userId, currency, yearPattern)
       .all();
 
     const txs = (txRows.results || []) as any[];

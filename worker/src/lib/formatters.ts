@@ -39,6 +39,13 @@ export function toCamelCaseTransaction(row: any) {
       ? Number(row.amount_cents)
       : Math.round((Number(row.amount) || 0) * 100);
 
+  const toAmountCents =
+    row.to_amount_cents != null && row.to_amount_cents !== 0
+      ? Number(row.to_amount_cents)
+      : row.to_amount != null
+        ? Math.round(Number(row.to_amount) * 100)
+        : undefined;
+
   return {
     id: row.id,
     userId: row.user_id ?? undefined,
@@ -56,6 +63,8 @@ export function toCamelCaseTransaction(row: any) {
     note: row.note,
     date: row.date,
     toAccountId: row.to_account_id,
+    toAmount: toAmountCents != null ? toAmountCents / 100 : undefined,
+    toAmountCents,
     goalId: row.goal_id,
     installmentId: row.installment_id ?? undefined,
     installmentNumber: row.installment_number ?? undefined,
@@ -328,6 +337,26 @@ export function generateShareInviteCode(): string {
     suffix += alphabet[bytes[i] % alphabet.length];
   }
   return `UNPO-${suffix}`;
+}
+
+/**
+ * Reparte un monto total en centavos enteros entre N cuotas sin perder centavos de resto.
+ * Asigna cualquier centavo sobrante a las primeras cuotas (estándar bancario).
+ */
+export function splitInstallmentsCents(
+  totalCents: number,
+  count: number,
+): number[] {
+  if (count <= 0) return [];
+  if (count === 1) return [Math.round(totalCents)];
+  const total = Math.round(totalCents);
+  const base = Math.floor(total / count);
+  const remainder = total - base * count;
+  const result: number[] = [];
+  for (let i = 0; i < count; i++) {
+    result.push(base + (i < remainder ? 1 : 0));
+  }
+  return result;
 }
 
 export function computeNextDueDate(

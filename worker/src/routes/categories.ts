@@ -28,10 +28,10 @@ export async function handleCategories(
 
     const query = type
       ? `SELECT * FROM categories
-         WHERE type = ? AND (user_id IS NULL OR user_id = ?)
+         WHERE type = ? AND id != 'cat-balance-adjustment' AND (user_id IS NULL OR user_id = ?)
          ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, is_default DESC, rowid ASC`
       : `SELECT * FROM categories
-         WHERE (user_id IS NULL OR user_id = ?)
+         WHERE id != 'cat-balance-adjustment' AND (user_id IS NULL OR user_id = ?)
          ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, is_default DESC, rowid ASC`;
 
     const stmt = env.DB.prepare(query);

@@ -174,6 +174,9 @@ export async function handleGoals(
       effectiveCategoryId = "cat-contribution";
     }
     let effectiveDesc = `Ingreso directo a meta: ${goal.name}`;
+    let txCurrency = String(goal.currency || "ARS");
+    let originAmount = amount;
+    let goalAmount = amount;
 
     if (!isDirectIncome) {
       // ── RLS: Verificar que la cuenta origen pertenezca o sea compartida con permisos de edición
@@ -188,6 +191,33 @@ export async function handleGoals(
           403,
         );
       }
+      const originAcc = await env.DB.prepare(
+        "SELECT currency FROM accounts WHERE id = ?",
+      )
+        .bind(rawAccountId)
+        .first();
+      txCurrency = String(originAcc?.currency || goal.currency || "ARS");
+
+      // Si la cuenta origen tiene distinta moneda que la meta:
+      // `amount` es el monto que ingresa a la meta (goal.currency), y `fromAmount` (o `toAmount`) permite especificar cuánto sale de la cuenta origen.
+      // O si se envía `fromAmount`, sale `fromAmount` de la cuenta origen y entra `amount` a la meta.
+      if (txCurrency !== String(goal.currency || "ARS")) {
+        const parsedFrom =
+          body.fromAmount != null
+            ? sanitizeAmount(body.fromAmount, false, false)
+            : body.toAmount != null
+              ? sanitizeAmount(body.toAmount, false, false)
+              : null;
+        if (!parsedFrom || parsedFrom <= 0) {
+          return error(
+            `La cuenta origen está en ${txCurrency} y la meta en ${goal.currency}. Indica el monto convertido a descontar de la cuenta.`,
+            400,
+          );
+        }
+        originAmount = parsedFrom;
+        goalAmount = amount;
+      }
+
       effectiveAccountId = rawAccountId;
       effectiveType = "expense";
       effectiveCategoryId = "cat-savings";
@@ -199,14 +229,12 @@ export async function handleGoals(
     const note =
       body.note != null ? sanitizeText(body.note, 400) || null : null;
 
-    const amountCents =
-      body.amountCents != null
-        ? Math.round(Number(body.amountCents))
-        : Math.round(amount * 100);
+    const originAmountCents = Math.round(originAmount * 100);
+    const goalAmountCents = Math.round(goalAmount * 100);
 
     await env.DB.prepare(
-      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, goal_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, to_amount, to_amount_cents, currency, description, note, date, goal_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         txId,
@@ -215,9 +243,11 @@ export async function handleGoals(
         effectiveAccountId,
         effectiveCategoryId,
         effectiveType,
-        amount,
-        amountCents,
-        goal.currency,
+        originAmount,
+        originAmountCents,
+        goalAmount,
+        goalAmountCents,
+        txCurrency,
         sanitizeText(effectiveDesc, 160),
         note,
         date,
@@ -301,25 +331,52 @@ export async function handleGoals(
       );
     }
 
+    const destAcc = await env.DB.prepare(
+      "SELECT currency FROM accounts WHERE id = ?",
+    )
+      .bind(accountId)
+      .first();
+    const destCurrency = String(destAcc?.currency || goal.currency || "ARS");
+
+    let destAccountAmount = amount;
+    const goalWithdrawAmount = amount;
+
+    if (destCurrency !== String(goal.currency || "ARS")) {
+      const parsedTo =
+        body.toAmount != null
+          ? sanitizeAmount(body.toAmount, false, false)
+          : null;
+      if (!parsedTo || parsedTo <= 0) {
+        return error(
+          `La meta está en ${goal.currency} y la cuenta destino en ${destCurrency}. Indica el monto convertido a acreditar en la cuenta.`,
+          400,
+        );
+      }
+      destAccountAmount = parsedTo;
+    }
+
     const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const date = sanitizeDate(body.date);
     const note =
       body.note != null ? sanitizeText(body.note, 400) || null : null;
 
-    const amountCents = Math.round(amount * 100);
+    const destAmountCents = Math.round(destAccountAmount * 100);
+    const goalWithdrawCents = Math.round(goalWithdrawAmount * 100);
 
     await env.DB.prepare(
-      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, goal_id)
-       VALUES (?, ?, ?, ?, 'cat-savings', 'income', ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, to_amount, to_amount_cents, currency, description, note, date, goal_id)
+       VALUES (?, ?, ?, ?, 'cat-savings', 'income', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         txId,
         userId,
         userDisplayName,
         accountId,
-        amount,
-        amountCents,
-        goal.currency,
+        destAccountAmount,
+        destAmountCents,
+        goalWithdrawAmount,
+        goalWithdrawCents,
+        destCurrency,
         sanitizeText(`Retiro de meta: ${goal.name}`, 160),
         note,
         date,

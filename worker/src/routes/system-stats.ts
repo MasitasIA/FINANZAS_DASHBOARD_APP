@@ -14,15 +14,15 @@ export async function handleSystemStats(
     const statsRows = await env.DB.prepare(
       `SELECT
         (SELECT COUNT(DISTINCT user_id) FROM (
-          SELECT user_id FROM accounts
+          SELECT user_id FROM accounts WHERE user_id NOT IN ('system', 'legacy') AND id != 'direct-goal'
           UNION
-          SELECT user_id FROM transactions
+          SELECT user_id FROM transactions WHERE user_id NOT IN ('system', 'legacy')
           UNION
-          SELECT user_id FROM savings_goals
+          SELECT user_id FROM savings_goals WHERE user_id NOT IN ('system', 'legacy')
         )) AS active_users,
-        (SELECT COUNT(*) FROM accounts) AS total_accounts,
-        (SELECT COUNT(*) FROM transactions) AS total_transactions,
-        (SELECT COUNT(*) FROM savings_goals) AS total_goals`,
+        (SELECT COUNT(*) FROM accounts WHERE user_id NOT IN ('system', 'legacy') AND id != 'direct-goal') AS total_accounts,
+        (SELECT COUNT(*) FROM transactions WHERE user_id NOT IN ('system', 'legacy')) AS total_transactions,
+        (SELECT COUNT(*) FROM savings_goals WHERE user_id NOT IN ('system', 'legacy')) AS total_goals`,
     ).all();
 
     const row: any = statsRows.results?.[0] || {};

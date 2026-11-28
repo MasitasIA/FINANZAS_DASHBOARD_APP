@@ -28,6 +28,8 @@ import {
 } from "@/hooks/useGoals";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useCategories } from "@/hooks/useCategories";
+import { useExchangeRates } from "@/hooks/useExchangeRates";
+import { convertCurrency } from "@/utils/exchange";
 import {
   useTransactions,
   useDeleteTransaction,
@@ -136,10 +138,13 @@ export default function GoalDetailScreen() {
 
   // Formulario Aporte / Retiro
   const [modalAmount, setModalAmount] = useState("");
+  const [modalAccountAmount, setModalAccountAmount] = useState("");
   const [modalAccountId, setModalAccountId] = useState<string>("");
   const [isDirectIncome, setIsDirectIncome] = useState(false);
   const [modalCategoryId, setModalCategoryId] = useState<string>("cat-contribution");
   const [modalNote, setModalNote] = useState("");
+
+  const { rates } = useExchangeRates();
 
   // Formulario Edición
   const [editName, setEditName] = useState("");
@@ -182,9 +187,41 @@ export default function GoalDetailScreen() {
   const isCompleted = goal.status === "completed" || progress >= 100;
   const plan = getSavingPlan(goal);
 
+  const selectedModalAccount = accounts.find((a) => a.id === modalAccountId);
+  const isCrossCurrencyModal = Boolean(
+    !isDirectIncome &&
+      selectedModalAccount &&
+      selectedModalAccount.currency !== goal.currency,
+  );
+  const isCrossCurrencyWithdraw = Boolean(
+    selectedModalAccount && selectedModalAccount.currency !== goal.currency,
+  );
+
+  const handleModalAmountChange = (txt: string, mode: "contribute" | "withdraw") => {
+    const formatted = formatMoneyInput(txt);
+    setModalAmount(formatted);
+    const acc = accounts.find((a) => a.id === modalAccountId);
+    if (acc && acc.currency !== goal.currency && (mode === "withdraw" || !isDirectIncome)) {
+      const num = parseMoneyInput(formatted);
+      if (!isNaN(num) && num > 0) {
+        const converted = convertCurrency(
+          num,
+          goal.currency,
+          acc.currency,
+          rates,
+          "oficial",
+        );
+        setModalAccountAmount(numberToMoneyInput(converted));
+      } else {
+        setModalAccountAmount("");
+      }
+    }
+  };
+
   // Abrir modal de Aporte
   const handleOpenContribute = () => {
     setModalAmount("");
+    setModalAccountAmount("");
     setModalAccountId(accounts[0]?.id ?? "");
     setIsDirectIncome(accounts.length === 0);
     setModalCategoryId("cat-contribution");
@@ -195,6 +232,7 @@ export default function GoalDetailScreen() {
   // Abrir modal de Retiro
   const handleOpenWithdraw = () => {
     setModalAmount("");
+    setModalAccountAmount("");
     setModalAccountId(accounts[0]?.id ?? "");
     setModalNote("");
     setActiveModal("withdraw");
@@ -216,6 +254,10 @@ export default function GoalDetailScreen() {
     const amt = parseMoneyInput(modalAmount);
     if (isNaN(amt) || amt <= 0) return;
     if (!isDirectIncome && !modalAccountId) return;
+    const accAmt = isCrossCurrencyModal
+      ? parseMoneyInput(modalAccountAmount)
+      : amt;
+    if (isCrossCurrencyModal && (isNaN(accAmt) || accAmt <= 0)) return;
 
     contribute(
       {
@@ -225,6 +267,8 @@ export default function GoalDetailScreen() {
           isDirectIncome,
           categoryId: isDirectIncome ? modalCategoryId : "cat-savings",
           amount: amt,
+          fromAmount: isCrossCurrencyModal ? accAmt : undefined,
+          toAmount: amt,
           note: modalNote.trim() || undefined,
         },
       },
@@ -238,6 +282,10 @@ export default function GoalDetailScreen() {
   const handleConfirmWithdraw = () => {
     const amt = parseMoneyInput(modalAmount);
     if (isNaN(amt) || amt <= 0 || !modalAccountId) return;
+    const accAmt = isCrossCurrencyWithdraw
+      ? parseMoneyInput(modalAccountAmount)
+      : amt;
+    if (isCrossCurrencyWithdraw && (isNaN(accAmt) || accAmt <= 0)) return;
 
     withdraw(
       {
@@ -245,6 +293,7 @@ export default function GoalDetailScreen() {
         payload: {
           accountId: modalAccountId,
           amount: amt,
+          toAmount: isCrossCurrencyWithdraw ? accAmt : undefined,
           note: modalNote.trim() || undefined,
         },
       },
@@ -831,7 +880,7 @@ export default function GoalDetailScreen() {
                 </Typography>
                 <TextInput
                   value={modalAmount}
-                  onChangeText={(txt) => setModalAmount(formatMoneyInput(txt))}
+                  onChangeText={(txt) => handleModalAmountChange(txt, "contribute")}
                   placeholder="0,00"
                   placeholderTextColor={colors.text.muted}
                   keyboardType="decimal-pad"
@@ -840,6 +889,26 @@ export default function GoalDetailScreen() {
                   style={{ fontFamily: "Inter_700Bold" }}
                 />
               </View>
+
+              {isCrossCurrencyModal && selectedModalAccount && (
+                <View className="bg-surface-700/50 p-3 rounded-2xl border border-primary-600/30 gap-1.5">
+                  <Typography variant="label" className="text-xs">
+                    Monto a descontar de {selectedModalAccount.name} ({selectedModalAccount.currency}) *
+                  </Typography>
+                  <TextInput
+                    value={modalAccountAmount}
+                    onChangeText={(txt) => setModalAccountAmount(formatMoneyInput(txt))}
+                    placeholder="0,00"
+                    placeholderTextColor={colors.text.muted}
+                    keyboardType="decimal-pad"
+                    className="text-xl font-bold text-primary-600"
+                    style={{ fontFamily: "Inter_700Bold" }}
+                  />
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Conversión automática {goal.currency} → {selectedModalAccount.currency} editable.
+                  </Typography>
+                </View>
+              )}
 
               {/* Tipo de aporte: Transferir desde cuenta vs Ingreso directo */}
               <View className="gap-2">
@@ -1052,7 +1121,7 @@ export default function GoalDetailScreen() {
               </Typography>
               <TextInput
                 value={modalAmount}
-                onChangeText={(txt) => setModalAmount(formatMoneyInput(txt))}
+                onChangeText={(txt) => handleModalAmountChange(txt, "withdraw")}
                 placeholder="0,00"
                 placeholderTextColor={colors.text.muted}
                 keyboardType="decimal-pad"
@@ -1061,6 +1130,26 @@ export default function GoalDetailScreen() {
                 style={{ fontFamily: "Inter_700Bold" }}
               />
             </View>
+
+            {isCrossCurrencyWithdraw && selectedModalAccount && (
+              <View className="bg-surface-700/50 p-3 rounded-2xl border border-primary-600/30 gap-1.5">
+                <Typography variant="label" className="text-xs">
+                  Monto que ingresa en {selectedModalAccount.name} ({selectedModalAccount.currency}) *
+                </Typography>
+                <TextInput
+                  value={modalAccountAmount}
+                  onChangeText={(txt) => setModalAccountAmount(formatMoneyInput(txt))}
+                  placeholder="0,00"
+                  placeholderTextColor={colors.text.muted}
+                  keyboardType="decimal-pad"
+                  className="text-xl font-bold text-primary-600"
+                  style={{ fontFamily: "Inter_700Bold" }}
+                />
+                <Typography variant="caption" muted className="text-[11px]">
+                  Conversión automática {goal.currency} → {selectedModalAccount.currency} editable.
+                </Typography>
+              </View>
+            )}
 
             {/* Cuenta destino */}
             <View className="gap-2">

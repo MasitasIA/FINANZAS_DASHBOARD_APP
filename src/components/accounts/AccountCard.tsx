@@ -1,6 +1,7 @@
 import { Pressable, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Card, Typography } from "@/components/ui";
+import { useThemeStore } from "@/store/theme.store";
 import type { Account, IconName } from "@/types";
 import { formatCurrency } from "@/utils/formatters";
 
@@ -18,6 +19,11 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 export function AccountCard({ account, onPress }: AccountCardProps) {
+  const privacyMode = useThemeStore((s) => s.privacyMode);
+  const fmt = (val: number) =>
+    privacyMode
+      ? `${account.currency} ••••••`
+      : formatCurrency(val, account.currency);
   const isCredit = account.type === "credit";
   const debt = Math.abs(account.balance);
   const limit = account.creditLimit ?? 0;
@@ -86,9 +92,7 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
                   : "text-danger-500"
               }
             >
-              {isCredit
-                ? formatCurrency(debt, account.currency)
-                : formatCurrency(account.balance, account.currency)}
+              {isCredit ? fmt(debt) : fmt(account.balance)}
             </Typography>
             <Typography variant="caption" muted>
               {isCredit ? "Consumo actual" : account.currency}
@@ -105,11 +109,11 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
                   <Typography variant="caption" muted>
                     Disponible:{" "}
                     <Typography variant="caption" className="font-semibold text-text-primary">
-                      {formatCurrency(available, account.currency)}
+                      {fmt(available)}
                     </Typography>
                   </Typography>
                   <Typography variant="caption" muted>
-                    Límite: {formatCurrency(limit, account.currency)}
+                    Límite: {fmt(limit)}
                   </Typography>
                 </View>
 

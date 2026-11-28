@@ -17,6 +17,8 @@ import {
   toCamelCaseRecurringExpense,
   computeNextDueDate,
 } from "../lib/formatters";
+import { processDueInstallments } from "./installments";
+import { parseStoredSimulatorData } from "./user-settings";
 import type { Env, AuthenticatedUser, D1DatabaseType } from "../types";
 
 /**
@@ -123,7 +125,8 @@ export async function processAllDueFixedRecurring(
     appliedCount++;
   }
 
-  return appliedCount;
+  const installmentsCount = await processDueInstallments(db, localDate);
+  return appliedCount + installmentsCount;
 }
 
 export async function handleRecurring(
@@ -153,6 +156,9 @@ export async function handleRecurring(
     } catch {
       // Cuerpo opcional
     }
+
+    // Procesar también cuotas mensuales de tarjeta vencidas (2..N) del usuario
+    await processDueInstallments(env.DB, localDate, userId);
 
     const settingsRow = await env.DB.prepare(
       "SELECT * FROM user_settings WHERE user_id = ?",
@@ -278,6 +284,7 @@ export async function handleRecurring(
         reminderTime,
         theme: sanitizeTheme(settingsRow?.theme) ?? "light",
         accentTheme: sanitizeAccentTheme(settingsRow?.accent_theme) ?? "crimson",
+        simulatorData: parseStoredSimulatorData(settingsRow?.simulator_data),
         updatedAt: settingsRow
           ? String(settingsRow.updated_at)
           : new Date().toISOString(),
