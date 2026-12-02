@@ -69,6 +69,8 @@ export interface Account {
   icon: IconName | string; // nombre del ícono de @expo/vector-icons
   creditLimit?: number; // Límite de crédito asignado (para tarjetas)
   creditLimitCents?: number; // Límite exacto en centavos enteros
+  futureInstallmentsDebt?: number; // Cuotas futuras pendientes que consumen límite disponible
+  futureInstallmentsDebtCents?: number; // Cuotas futuras pendientes en centavos enteros
   closingDay?: number; // Día del mes en que cierra el resumen (1-31)
   dueDay?: number; // Día del mes en que vence el pago (1-31)
   isShared?: boolean; // Si la cuenta está compartida con otros usuarios
@@ -258,6 +260,21 @@ export interface CreateInstallmentPayload {
   installmentsCount: number;
   firstDueDate?: string;
   categoryId?: string;
+}
+
+export interface PrepayInstallmentPayload {
+  installmentsToPrepay: number | "all";
+  fromAccountId?: string;
+  fromAmount?: number;
+  date?: string;
+  note?: string;
+}
+
+export interface PrepayInstallmentResponse {
+  installment: CreditCardInstallment;
+  prepaidCount: number;
+  prepaidAmount: number;
+  prepaidAmountCents: number;
 }
 
 export interface PayStatementPayload {

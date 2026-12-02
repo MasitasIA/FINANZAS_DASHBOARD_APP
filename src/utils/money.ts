@@ -98,3 +98,61 @@ export function formatCents(cents?: number | null, currency: Currency = "ARS"): 
   return formatCurrency(fromCents(cents), currency);
 }
 
+export interface CreditCardMetrics {
+  /** Límite de crédito asignado por el banco */
+  limit: number;
+  /** Deuda del período actual (consumos ya devengados sin pagar, siempre >= 0) */
+  currentDebt: number;
+  /** Saldo a favor por pagos adelantados que superan la deuda actual (>= 0) */
+  creditBalance: number;
+  /** Suma de cuotas futuras pendientes de planes activos (>= 0) */
+  futureInstallmentsDebt: number;
+  /** Cupo total comprometido en la tarjeta = max(0, currentDebt + futureInstallmentsDebt - creditBalance) */
+  totalCommitted: number;
+  /** Saldo/cupo disponible real en la tarjeta = max(0, limit + balance - futureInstallmentsDebt) */
+  availableLimit: number;
+  /** Porcentaje de uso del límite (0-100) */
+  usagePercent: number;
+}
+
+/**
+ * Calcula las métricas reales de una tarjeta de crédito (como una tarjeta bancaria real):
+ * - Las cuotas futuras consumen el límite disponible desde el día de la compra.
+ * - Los pagos adelantados reducen deuda actual o generan saldo a favor (balance > 0),
+ *   liberando límite disponible de inmediato.
+ */
+export function calculateCreditCardMetrics(
+  balance: number,
+  creditLimit: number | undefined | null,
+  futureInstallmentsDebt: number = 0,
+): CreditCardMetrics {
+  const limitCents = Math.max(0, toCents(creditLimit));
+  const balanceCents = toCents(balance);
+  const futureCents = Math.max(0, toCents(futureInstallmentsDebt));
+
+  const currentDebtCents = balanceCents < 0 ? Math.abs(balanceCents) : 0;
+  const creditBalanceCents = balanceCents > 0 ? balanceCents : 0;
+  const totalCommittedCents = Math.max(
+    0,
+    currentDebtCents + futureCents - creditBalanceCents,
+  );
+  const availableLimitCents = Math.max(
+    0,
+    limitCents + balanceCents - futureCents,
+  );
+  const usagePercent =
+    limitCents > 0
+      ? Math.min(100, Math.round((totalCommittedCents / limitCents) * 100))
+      : 0;
+
+  return {
+    limit: fromCents(limitCents),
+    currentDebt: fromCents(currentDebtCents),
+    creditBalance: fromCents(creditBalanceCents),
+    futureInstallmentsDebt: fromCents(futureCents),
+    totalCommitted: fromCents(totalCommittedCents),
+    availableLimit: fromCents(availableLimitCents),
+    usagePercent,
+  };
+}
+

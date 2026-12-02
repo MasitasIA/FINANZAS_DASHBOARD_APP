@@ -330,6 +330,237 @@ export async function handleInstallments(
     return success(toCamelCaseInstallment(created), 201);
   }
 
+  // POST /installments/:id/prepay
+  // Adelanta 1..N (o todas) las cuotas futuras de un plan activo.
+  // Si se indica fromAccountId, registra además el pago desde esa cuenta para liberar cupo de inmediato sin aumentar deuda del período.
+  if (
+    path.startsWith("/installments/") &&
+    path.endsWith("/prepay") &&
+    method === "POST"
+  ) {
+    const id = sanitizeIdentifier(path.split("/")[2]);
+    const parsed = await parseSafeJsonBody(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+
+    const plan = await env.DB.prepare(
+      `SELECT i.*, a.currency AS account_currency, a.name AS account_name,
+              t1.category_id AS initial_category_id
+       FROM credit_card_installments i
+       INNER JOIN accounts a ON i.account_id = a.id
+       LEFT JOIN transactions t1 ON i.transaction_id = t1.id
+       WHERE i.id = ?`,
+    )
+      .bind(id)
+      .first();
+
+    if (!plan) return error("Plan de cuotas no encontrado", 404);
+    if (plan.status !== "active") {
+      return error("Este plan de cuotas ya no se encuentra activo", 409);
+    }
+
+    const accountId = String(plan.account_id);
+    const canWriteCard = await verifyAccountWriteAccess(
+      env.DB,
+      accountId,
+      userId,
+    );
+    if (!canWriteCard) {
+      return error(
+        "No tienes permisos de escritura en esta tarjeta de crédito",
+        403,
+      );
+    }
+
+    const fromAccountId = body.fromAccountId
+      ? sanitizeIdentifier(body.fromAccountId)
+      : null;
+
+    let fromAccount: any = null;
+    if (fromAccountId) {
+      if (fromAccountId === accountId) {
+        return error(
+          "La cuenta de pago no puede ser la misma tarjeta de crédito",
+          400,
+        );
+      }
+      const canWriteFrom = await verifyAccountWriteAccess(
+        env.DB,
+        fromAccountId,
+        userId,
+      );
+      if (!canWriteFrom) {
+        return error("No tienes permiso de escritura en la cuenta de pago", 403);
+      }
+      fromAccount = await env.DB.prepare("SELECT * FROM accounts WHERE id = ?")
+        .bind(fromAccountId)
+        .first();
+      if (!fromAccount) {
+        return error("La cuenta de origen seleccionada no existe", 404);
+      }
+    }
+
+    const totalCents = Math.round(Number(plan.total_amount_cents || 0));
+    const count = Math.max(1, Math.trunc(Number(plan.installments_count || 1)));
+    const schedule = splitInstallmentsCents(totalCents, count);
+
+    const existingRows = (
+      await env.DB.prepare(
+        "SELECT installment_number FROM transactions WHERE installment_id = ?",
+      )
+        .bind(id)
+        .all()
+    ).results as any[];
+
+    const existingNums = new Set<number>(
+      existingRows.map((r) => Number(r.installment_number)),
+    );
+
+    const missingNums: number[] = [];
+    for (let k = 1; k <= count; k++) {
+      if (!existingNums.has(k)) missingNums.push(k);
+    }
+
+    if (missingNums.length === 0) {
+      await env.DB.prepare(
+        "UPDATE credit_card_installments SET status = 'completed' WHERE id = ?",
+      )
+        .bind(id)
+        .run();
+      return error("Todas las cuotas de este plan ya fueron registradas", 409);
+    }
+
+    const requestedCount =
+      body.installmentsToPrepay === "all" || body.installmentsToPrepay == null
+        ? missingNums.length
+        : Math.trunc(Number(body.installmentsToPrepay));
+
+    if (isNaN(requestedCount) || requestedCount < 1) {
+      return error("Debes adelantar al menos 1 cuota", 400);
+    }
+
+    const selectedNums = missingNums.slice(
+      0,
+      Math.min(requestedCount, missingNums.length),
+    );
+    const totalPrepayCents = selectedNums.reduce(
+      (sum, k) => sum + (schedule[k - 1] ?? Math.round(totalCents / count)),
+      0,
+    );
+
+    const prepayDate = sanitizeDate(
+      body.date || new Date().toISOString().slice(0, 10),
+    );
+    const customNote = body.note ? sanitizeText(body.note, 250) : null;
+    const categoryId = String(plan.initial_category_id || "cat-other-exp");
+    const cardCurrency = String(plan.account_currency || "ARS");
+    const authorName = user.displayName || "Usuario";
+
+    const statements: any[] = [];
+
+    for (const k of selectedNums) {
+      const cuotaCents = schedule[k - 1] ?? Math.round(totalCents / count);
+      const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO transactions (
+             id, user_id, author_name, account_id, category_id, type,
+             amount, amount_cents, currency, description, note, date,
+             installment_id, installment_number, installments_total, idempotency_key
+           ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          txId,
+          userId,
+          authorName,
+          accountId,
+          categoryId,
+          cuotaCents / 100,
+          cuotaCents,
+          cardCurrency,
+          `${plan.description} (Cuota ${k}/${count} - Adelantada)`,
+          customNote ||
+            (fromAccountId
+              ? "Cuota adelantada y abonada desde cuenta"
+              : "Cuota adelantada al período actual"),
+          prepayDate,
+          id,
+          k,
+          count,
+          `inst-${id}-${k}`,
+        ),
+      );
+    }
+
+    if (fromAccountId && fromAccount) {
+      const payTxId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+      const fromCurrency = String(fromAccount.currency || cardCurrency);
+      const parsedFromAmount =
+        fromCurrency !== cardCurrency && body.fromAmount != null
+          ? sanitizeAmount(body.fromAmount, false, false)
+          : null;
+      const debitCents =
+        parsedFromAmount != null
+          ? Math.round(parsedFromAmount * 100)
+          : totalPrepayCents;
+
+      const cuotasLabel =
+        selectedNums.length === 1
+          ? `Cuota ${selectedNums[0]}/${count}`
+          : `Cuotas ${selectedNums[0]}-${selectedNums[selectedNums.length - 1]}/${count}`;
+
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO transactions (
+             id, user_id, author_name, account_id, to_account_id,
+             category_id, type, amount, amount_cents, to_amount, to_amount_cents,
+             currency, description, note, date
+           ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          payTxId,
+          userId,
+          authorName,
+          fromAccountId,
+          accountId,
+          debitCents / 100,
+          debitCents,
+          totalPrepayCents / 100,
+          totalPrepayCents,
+          fromCurrency,
+          `Pago adelantado: ${plan.description}`,
+          customNote || `Adelanto ${cuotasLabel}`,
+          prepayDate,
+        ),
+      );
+    }
+
+    const willComplete = existingNums.size + selectedNums.length >= count;
+    if (willComplete) {
+      statements.push(
+        env.DB.prepare(
+          "UPDATE credit_card_installments SET status = 'completed' WHERE id = ?",
+        ).bind(id),
+      );
+    }
+
+    await env.DB.batch(statements);
+
+    const updated = await env.DB.prepare(
+      `SELECT i.*,
+              (SELECT COUNT(*) FROM transactions t WHERE t.installment_id = i.id) AS paid_installments_count,
+              (i.total_amount_cents - (SELECT COALESCE(SUM(t.amount_cents), 0) FROM transactions t WHERE t.installment_id = i.id)) AS remaining_amount_cents
+       FROM credit_card_installments i WHERE i.id = ?`,
+    )
+      .bind(id)
+      .first();
+
+    return success({
+      installment: toCamelCaseInstallment(updated),
+      prepaidCount: selectedNums.length,
+      prepaidAmount: totalPrepayCents / 100,
+      prepaidAmountCents: totalPrepayCents,
+    });
+  }
+
   // POST /installments/:id/cancel
   if (path.startsWith("/installments/") && path.endsWith("/cancel") && method === "POST") {
     const id = sanitizeIdentifier(path.split("/")[2]);

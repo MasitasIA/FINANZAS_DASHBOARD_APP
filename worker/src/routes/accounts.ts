@@ -16,6 +16,23 @@ import {
 import { toCamelCaseAccount, enrichResourcesWithShared } from "../lib/formatters";
 import type { Env, AuthenticatedUser } from "../types";
 
+const ACCOUNT_WITH_FUTURE_SELECT = `
+  SELECT a.*,
+         CASE
+           WHEN a.type = 'credit' THEN COALESCE((
+             SELECT SUM(
+               MAX(0, i.total_amount_cents - COALESCE((
+                 SELECT SUM(t.amount_cents) FROM transactions t WHERE t.installment_id = i.id
+               ), 0))
+             )
+             FROM credit_card_installments i
+             WHERE i.account_id = a.id AND i.status = 'active'
+           ), 0)
+           ELSE 0
+         END AS future_installments_cents
+  FROM accounts a
+`;
+
 export async function handleAccounts(
   request: Request,
   env: Env,
@@ -28,7 +45,7 @@ export async function handleAccounts(
 
   if (path === "/accounts" && method === "GET") {
     const rows = await env.DB.prepare(
-      `SELECT * FROM accounts a
+      `${ACCOUNT_WITH_FUTURE_SELECT}
        WHERE a.user_id = ?
           OR EXISTS (
             SELECT 1 FROM shared_members sm
@@ -140,7 +157,7 @@ export async function handleAccounts(
   if (path.startsWith("/accounts/") && method === "GET") {
     const id = sanitizeIdentifier(path.split("/")[2]);
     const row = await env.DB.prepare(
-      `SELECT * FROM accounts a
+      `${ACCOUNT_WITH_FUTURE_SELECT}
        WHERE a.id = ?
          AND (
            a.user_id = ?
@@ -271,7 +288,7 @@ export async function handleAccounts(
     }
 
     const updated = await env.DB.prepare(
-      "SELECT * FROM accounts WHERE id = ?",
+      `${ACCOUNT_WITH_FUTURE_SELECT} WHERE a.id = ?`,
     )
       .bind(id)
       .first();

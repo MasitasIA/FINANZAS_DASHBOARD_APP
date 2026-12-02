@@ -193,11 +193,7 @@ export default function ReportsScreen() {
   const currentNetWorth =
     accounts
       .filter((a) => (a.currency || "ARS") === currency)
-      .reduce(
-        (sum, a) =>
-          sum + (a.type === "credit" ? -Math.abs(a.balance) : a.balance),
-        0,
-      ) +
+      .reduce((sum, a) => sum + a.balance, 0) +
     goals
       .filter((g) => (g.currency || "ARS") === currency)
       .reduce((sum, g) => sum + (g.currentAmount || 0), 0);

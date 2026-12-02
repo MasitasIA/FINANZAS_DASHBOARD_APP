@@ -1,9 +1,11 @@
 import { Pressable, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Card, Typography } from "@/components/ui";
+import { useInstallments } from "@/hooks/useInstallments";
 import { useThemeStore } from "@/store/theme.store";
 import type { Account, IconName } from "@/types";
 import { formatCurrency } from "@/utils/formatters";
+import { calculateCreditCardMetrics } from "@/utils/money";
 
 interface AccountCardProps {
   account: Account;
@@ -25,10 +27,43 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
       ? `${account.currency} ••••••`
       : formatCurrency(val, account.currency);
   const isCredit = account.type === "credit";
-  const debt = Math.abs(account.balance);
-  const limit = account.creditLimit ?? 0;
-  const available = Math.max(0, limit - debt);
-  const usagePercent = limit > 0 ? Math.min(100, Math.round((debt / limit) * 100)) : 0;
+  const { data: installmentsData } = useInstallments(undefined, {
+    enabled: isCredit,
+  });
+
+  const futureFromInstallments = installmentsData?.data
+    ? installmentsData.data
+        .filter((i) => i.accountId === account.id && i.status === "active")
+        .reduce((sum, i) => {
+          const rem =
+            i.remainingAmountCents != null
+              ? Math.max(0, i.remainingAmountCents) / 100
+              : Math.max(
+                  0,
+                  i.totalAmount -
+                    i.installmentAmount * (i.paidInstallmentsCount ?? 0),
+                );
+          return sum + rem;
+        }, 0)
+    : undefined;
+
+  const effectiveFutureInstallments =
+    futureFromInstallments !== undefined
+      ? futureFromInstallments
+      : (account.futureInstallmentsDebt ?? 0);
+
+  const {
+    limit,
+    currentDebt,
+    creditBalance,
+    futureInstallmentsDebt,
+    availableLimit,
+    usagePercent,
+  } = calculateCreditCardMetrics(
+    account.balance,
+    account.creditLimit,
+    effectiveFutureInstallments,
+  );
 
   return (
     <Pressable onPress={onPress} className="active:scale-[0.98]">
@@ -84,18 +119,28 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
               adjustsFontSizeToFit
               className={
                 isCredit
-                  ? debt > 0
-                    ? "text-warning-500"
-                    : "text-text-primary"
+                  ? creditBalance > 0
+                    ? "text-success-500"
+                    : currentDebt > 0
+                      ? "text-warning-500"
+                      : "text-text-primary"
                   : account.balance >= 0
-                  ? "text-success-500"
-                  : "text-danger-500"
+                    ? "text-success-500"
+                    : "text-danger-500"
               }
             >
-              {isCredit ? fmt(debt) : fmt(account.balance)}
+              {isCredit
+                ? creditBalance > 0
+                  ? `+${fmt(creditBalance)}`
+                  : fmt(currentDebt)
+                : fmt(account.balance)}
             </Typography>
             <Typography variant="caption" muted>
-              {isCredit ? "Consumo actual" : account.currency}
+              {isCredit
+                ? creditBalance > 0
+                  ? "Saldo a favor"
+                  : "Consumo actual"
+                : account.currency}
             </Typography>
           </View>
         </View>
@@ -107,9 +152,9 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
               <>
                 <View className="flex-row flex-wrap justify-between items-center gap-x-2 gap-y-1">
                   <Typography variant="caption" muted>
-                    Disponible:{" "}
+                    Disponible real:{" "}
                     <Typography variant="caption" className="font-semibold text-text-primary">
-                      {fmt(available)}
+                      {fmt(availableLimit)}
                     </Typography>
                   </Typography>
                   <Typography variant="caption" muted>
@@ -117,7 +162,7 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
                   </Typography>
                 </View>
 
-                {/* Progress bar de uso */}
+                {/* Progress bar de uso (incluye cuotas futuras - saldo a favor) */}
                 <View className="h-2 bg-surface-700 rounded-full overflow-hidden">
                   <View
                     className={`h-full rounded-full ${
@@ -131,6 +176,29 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
                   />
                 </View>
               </>
+            )}
+
+            {futureInstallmentsDebt > 0 && (
+              <View className="flex-row items-center justify-between bg-surface-700/50 px-2.5 py-1.5 rounded-xl">
+                <View className="flex-row items-center gap-1.5">
+                  <MaterialCommunityIcons
+                    name="credit-card-clock-outline"
+                    size={13}
+                    color="#f79009"
+                  />
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Cuotas futuras:{" "}
+                    <Typography variant="caption" className="text-[11px] font-semibold text-text-primary">
+                      {fmt(futureInstallmentsDebt)}
+                    </Typography>
+                  </Typography>
+                </View>
+                {limit > 0 && (
+                  <Typography variant="caption" muted className="text-[11px] font-medium">
+                    {usagePercent}% usado
+                  </Typography>
+                )}
+              </View>
             )}
 
             {(account.closingDay || account.dueDay) && (

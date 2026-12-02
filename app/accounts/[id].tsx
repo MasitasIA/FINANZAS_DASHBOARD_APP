@@ -31,7 +31,10 @@ import {
   useUpdateTransaction,
   useDeleteTransaction,
 } from "@/hooks/useTransactions";
-import { useInstallments } from "@/hooks/useInstallments";
+import {
+  useInstallments,
+  usePrepayInstallment,
+} from "@/hooks/useInstallments";
 import {
   useStatements,
   useGenerateStatement,
@@ -46,7 +49,16 @@ import {
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
-import type { Transaction, CreditCardStatement } from "@/types";
+import {
+  calculateCreditCardMetrics,
+  fromCents,
+  splitInstallments,
+} from "@/utils/money";
+import type {
+  CreditCardInstallment,
+  CreditCardStatement,
+  Transaction,
+} from "@/types";
 import { useAppTheme } from "@/theme/useAppTheme";
 
 const ACCOUNT_ICONS: (keyof typeof MaterialCommunityIcons.glyphMap)[] = [
@@ -124,6 +136,25 @@ export default function AccountDetailScreen() {
   const { data: allAccountsData } = useAccounts();
   const generateStatementMutation = useGenerateStatement();
   const payStatementMutation = usePayStatement();
+  const prepayInstallmentMutation = usePrepayInstallment();
+
+  // Advance payment to credit card modal state
+  const [showAdvancePayModal, setShowAdvancePayModal] = useState(false);
+  const [advancePayAmount, setAdvancePayAmount] = useState("");
+  const [advancePayFromId, setAdvancePayFromId] = useState("");
+  const [advancePayFromAmount, setAdvancePayFromAmount] = useState("");
+  const [advancePayNote, setAdvancePayNote] = useState("");
+  const [advancePayError, setAdvancePayError] = useState<string | null>(null);
+
+  // Prepay installment(s) modal state
+  const [installmentToPrepay, setInstallmentToPrepay] =
+    useState<CreditCardInstallment | null>(null);
+  const [prepayCount, setPrepayCount] = useState<number | "all">(1);
+  const [prepayPayNow, setPrepayPayNow] = useState(true);
+  const [prepayFromId, setPrepayFromId] = useState("");
+  const [prepayFromAmount, setPrepayFromAmount] = useState("");
+  const [prepayNote, setPrepayNote] = useState("");
+  const [prepayError, setPrepayError] = useState<string | null>(null);
 
   // Statement payment modal state
   const [statementToPay, setStatementToPay] =
@@ -152,7 +183,7 @@ export default function AccountDetailScreen() {
         data: {
           amount: parsed,
           fromAccountId: statementPayFromId,
-          date: new Date().toISOString().slice(0, 10),
+          date: getLocalDateString(),
           note: `Pago de resumen tarjeta ${account?.name}`,
         },
       },
@@ -197,25 +228,176 @@ export default function AccountDetailScreen() {
   }
 
   const isCredit = account.type === "credit";
-  const debt = Math.abs(account.balance);
-  const limit = account.creditLimit ?? 0;
   const installmentsList = installmentsData?.data ?? [];
   const statementsList = statementsData?.data ?? [];
-  const futureInstallmentsDebt = installmentsList
+  const debitAccounts = (allAccountsData?.data ?? []).filter(
+    (a) => a.type !== "credit" && a.id !== account.id,
+  );
+  const loadedFutureInstallmentsDebt = installmentsList
     .filter((i) => i.status === "active")
-    .reduce(
-      (sum, i) =>
-        sum +
-        (i.remainingAmountCents
-          ? i.remainingAmountCents / 100
-          : i.totalAmount -
-            i.installmentAmount * (i.paidInstallmentsCount ?? 1)),
-      0,
+    .reduce((sum, i) => {
+      const rem =
+        i.remainingAmountCents != null
+          ? Math.max(0, i.remainingAmountCents) / 100
+          : Math.max(
+              0,
+              i.totalAmount -
+                i.installmentAmount * (i.paidInstallmentsCount ?? 0),
+            );
+      return sum + rem;
+    }, 0);
+  const effectiveFutureInstallments = installmentsData
+    ? loadedFutureInstallmentsDebt
+    : (account.futureInstallmentsDebt ?? 0);
+
+  const {
+    limit,
+    currentDebt,
+    creditBalance,
+    futureInstallmentsDebt,
+    totalCommitted,
+    availableLimit,
+    usagePercent,
+  } = calculateCreditCardMetrics(
+    account.balance,
+    account.creditLimit,
+    effectiveFutureInstallments,
+  );
+
+  // Pago adelantado a la tarjeta handlers
+  const handleOpenAdvancePay = () => {
+    setAdvancePayError(null);
+    setAdvancePayNote("");
+    setAdvancePayFromAmount("");
+    const suggested = currentDebt > 0 ? currentDebt : totalCommitted;
+    setAdvancePayAmount(suggested > 0 ? numberToMoneyInput(suggested) : "");
+    const preferredFrom =
+      debitAccounts.find((a) => a.currency === account.currency) ??
+      debitAccounts[0];
+    setAdvancePayFromId(preferredFrom?.id ?? "");
+    setShowAdvancePayModal(true);
+  };
+
+  const handleConfirmAdvancePay = () => {
+    setAdvancePayError(null);
+    const parsedCardAmt = parseMoneyInput(advancePayAmount);
+    if (isNaN(parsedCardAmt) || parsedCardAmt <= 0) {
+      setAdvancePayError("Ingresa un importe válido mayor a 0.");
+      return;
+    }
+    const fromAcc = debitAccounts.find((a) => a.id === advancePayFromId);
+    if (!fromAcc) {
+      setAdvancePayError("Selecciona una cuenta de origen para el pago.");
+      return;
+    }
+
+    const isCrossCurrency = fromAcc.currency !== account.currency;
+    const parsedFromAmt = isCrossCurrency
+      ? parseMoneyInput(advancePayFromAmount)
+      : parsedCardAmt;
+
+    if (isCrossCurrency && (isNaN(parsedFromAmt) || parsedFromAmt <= 0)) {
+      setAdvancePayError(
+        `Ingresa el importe a debitar en ${fromAcc.currency}.`,
+      );
+      return;
+    }
+
+    createTxMutation.mutate(
+      {
+        type: "transfer",
+        accountId: fromAcc.id,
+        toAccountId: account.id,
+        categoryId: "cat-card-payment",
+        amount: parsedFromAmt,
+        toAmount: isCrossCurrency ? parsedCardAmt : undefined,
+        currency: fromAcc.currency,
+        description: `Pago adelantado: ${account.name}`,
+        note: advancePayNote.trim() || "Pago adelantado a tarjeta de crédito",
+        date: getLocalDateString(),
+      },
+      {
+        onSuccess: () => {
+          setShowAdvancePayModal(false);
+        },
+        onError: (err: any) => {
+          setAdvancePayError(
+            err?.message || "No se pudo registrar el pago adelantado.",
+          );
+        },
+      },
     );
-  const totalCommitment = debt + futureInstallmentsDebt;
-  const available = Math.max(0, limit - totalCommitment);
-  const usagePercent =
-    limit > 0 ? Math.min(100, Math.round((totalCommitment / limit) * 100)) : 0;
+  };
+
+  // Adelantar cuotas handlers
+  const handleOpenPrepayInstallment = (inst: CreditCardInstallment) => {
+    setInstallmentToPrepay(inst);
+    setPrepayCount(1);
+    setPrepayPayNow(debitAccounts.length > 0);
+    setPrepayNote("");
+    setPrepayFromAmount("");
+    setPrepayError(null);
+    const preferredFrom =
+      debitAccounts.find((a) => a.currency === account.currency) ??
+      debitAccounts[0];
+    setPrepayFromId(preferredFrom?.id ?? "");
+  };
+
+  const handleConfirmPrepayInstallment = () => {
+    if (!installmentToPrepay) return;
+    setPrepayError(null);
+
+    const fromAcc = prepayPayNow
+      ? debitAccounts.find((a) => a.id === prepayFromId)
+      : undefined;
+
+    if (prepayPayNow && !fromAcc) {
+      setPrepayError("Selecciona la cuenta desde donde abonar las cuotas.");
+      return;
+    }
+
+    const isCrossCurrency = Boolean(
+      fromAcc && fromAcc.currency !== account.currency,
+    );
+    const parsedFromAmt = isCrossCurrency
+      ? parseMoneyInput(prepayFromAmount)
+      : undefined;
+
+    if (
+      isCrossCurrency &&
+      (parsedFromAmt === undefined ||
+        isNaN(parsedFromAmt) ||
+        parsedFromAmt <= 0)
+    ) {
+      setPrepayError(
+        `Ingresa el monto equivalente a debitar en ${fromAcc?.currency}.`,
+      );
+      return;
+    }
+
+    prepayInstallmentMutation.mutate(
+      {
+        id: installmentToPrepay.id,
+        data: {
+          installmentsToPrepay: prepayCount,
+          fromAccountId: fromAcc?.id,
+          fromAmount: parsedFromAmt,
+          date: getLocalDateString(),
+          note: prepayNote.trim() || undefined,
+        },
+      },
+      {
+        onSuccess: () => {
+          setInstallmentToPrepay(null);
+        },
+        onError: (err: any) => {
+          setPrepayError(
+            err?.message || "No se pudieron adelantar las cuotas.",
+          );
+        },
+      },
+    );
+  };
 
   // Open Edit Account Modal with current values
   const handleOpenEditAccount = () => {
@@ -496,9 +678,23 @@ export default function AccountDetailScreen() {
         {isCredit ? (
           <Card className="gap-4">
             <View className="items-center gap-1">
-              <Typography variant="label">Deuda actual del período</Typography>
-              <Typography className="text-3xl font-bold text-warning-500">
-                {formatCurrency(debt, account.currency)}
+              <Typography variant="label">
+                {creditBalance > 0
+                  ? "Saldo a favor (Pago adelantado)"
+                  : "Deuda actual del período"}
+              </Typography>
+              <Typography
+                className={`text-3xl font-bold ${
+                  creditBalance > 0
+                    ? "text-success-500"
+                    : currentDebt > 0
+                      ? "text-warning-500"
+                      : "text-text-primary"
+                }`}
+              >
+                {creditBalance > 0
+                  ? `+${formatCurrency(creditBalance, account.currency)}`
+                  : formatCurrency(currentDebt, account.currency)}
               </Typography>
               {futureInstallmentsDebt > 0 && (
                 <View className="flex-row items-center gap-1 bg-surface-700/80 px-2.5 py-1 rounded-full mt-0.5">
@@ -517,8 +713,9 @@ export default function AccountDetailScreen() {
                 </View>
               )}
               <Typography variant="caption" muted className="mt-0.5">
-                de {formatCurrency(limit, account.currency)} de límite (
-                {usagePercent}% comprometido)
+                {limit > 0
+                  ? `de ${formatCurrency(limit, account.currency)} de límite (${usagePercent}% comprometido)`
+                  : `Total comprometido: ${formatCurrency(totalCommitted, account.currency)}`}
               </Typography>
             </View>
 
@@ -544,7 +741,7 @@ export default function AccountDetailScreen() {
                     className="font-semibold text-text-primary"
                   >
                     Disponible real:{" "}
-                    {formatCurrency(available, account.currency)}
+                    {formatCurrency(availableLimit, account.currency)}
                   </Typography>
                   <Typography variant="caption" muted>
                     Límite: {formatCurrency(limit, account.currency)}
@@ -593,42 +790,46 @@ export default function AccountDetailScreen() {
             )}
 
             {/* Acciones rápidas de tarjeta */}
-            <View className="flex-row gap-2 pt-1">
+            <View className="gap-2 pt-1">
+              <View className="flex-row gap-2">
+                <Button
+                  title="+ Gasto"
+                  size="sm"
+                  variant="secondary"
+                  className="flex-1"
+                  onPress={() =>
+                    router.push({
+                      pathname: "/transaction/new",
+                      params: { accountId: id, type: "expense" },
+                    })
+                  }
+                />
+                <Button
+                  title="Pago adelantado"
+                  size="sm"
+                  className="flex-1"
+                  icon={
+                    <MaterialCommunityIcons
+                      name="cash-fast"
+                      size={16}
+                      color={colors.white}
+                    />
+                  }
+                  onPress={handleOpenAdvancePay}
+                />
+              </View>
               <Button
-                title="Ajustar"
+                title="Ajustar saldo manualmente"
                 size="sm"
-                variant="secondary"
+                variant="ghost"
                 icon={
                   <MaterialCommunityIcons
                     name="scale-balance"
                     size={15}
-                    color={colors.text.primary}
+                    color={colors.text.secondary}
                   />
                 }
                 onPress={handleOpenAdjustBalance}
-              />
-              <Button
-                title="+ Gasto"
-                size="sm"
-                variant="secondary"
-                className="flex-1"
-                onPress={() =>
-                  router.push({
-                    pathname: "/transaction/new",
-                    params: { accountId: id, type: "expense" },
-                  })
-                }
-              />
-              <Button
-                title="Pagar tarjeta"
-                size="sm"
-                className="flex-1"
-                onPress={() =>
-                  router.push({
-                    pathname: "/transaction/new",
-                    params: { toAccountId: id, type: "transfer" },
-                  })
-                }
               />
             </View>
           </Card>
@@ -845,21 +1046,37 @@ export default function AccountDetailScreen() {
               </Typography>
             ) : (
               installmentsList.map((inst) => {
-                const paid = inst.paidInstallmentsCount ?? 1;
+                const paid = inst.paidInstallmentsCount ?? 0;
                 const total = inst.installmentsCount;
+                const remainingCount = Math.max(0, total - paid);
                 const progressPercent = Math.min(
                   100,
                   Math.round((paid / total) * 100),
                 );
+                const remainingAmount =
+                  inst.remainingAmountCents != null
+                    ? Math.max(0, inst.remainingAmountCents) / 100
+                    : Math.max(0, inst.totalAmount - inst.installmentAmount * paid);
                 const interest = inst.totalAmount - inst.cashPrice;
+                const isCompleted =
+                  inst.status === "completed" || remainingCount === 0;
 
                 return (
                   <Card key={inst.id} className="gap-3">
                     <View className="flex-row items-start justify-between">
                       <View className="flex-1 pr-2">
-                        <Typography className="font-bold text-text-primary text-base">
-                          {inst.description}
-                        </Typography>
+                        <View className="flex-row items-center gap-2 flex-wrap">
+                          <Typography className="font-bold text-text-primary text-base">
+                            {inst.description}
+                          </Typography>
+                          {isCompleted && (
+                            <View className="px-2 py-0.5 rounded-full bg-success-500/15">
+                              <Typography className="text-[10px] font-bold text-success-500">
+                                Completado
+                              </Typography>
+                            </View>
+                          )}
+                        </View>
                         <Typography variant="caption" muted className="mt-0.5">
                           Inicio: {formatDate(inst.firstDueDate)} • Cuota {paid}{" "}
                           de {total}
@@ -884,7 +1101,9 @@ export default function AccountDetailScreen() {
                     <View className="gap-1">
                       <View className="h-2 bg-surface-700 rounded-full overflow-hidden">
                         <View
-                          className="h-full bg-primary-600 rounded-full"
+                          className={`h-full rounded-full ${
+                            isCompleted ? "bg-success-500" : "bg-primary-600"
+                          }`}
                           style={{ width: `${progressPercent}%` }}
                         />
                       </View>
@@ -894,7 +1113,7 @@ export default function AccountDetailScreen() {
                           muted
                           className="text-[11px]"
                         >
-                          {paid} pagada{paid > 1 ? "s" : ""} ({progressPercent}
+                          {paid} pagada{paid === 1 ? "" : "s"} ({progressPercent}
                           %)
                         </Typography>
                         <Typography
@@ -903,13 +1122,7 @@ export default function AccountDetailScreen() {
                           className="text-[11px]"
                         >
                           Resta:{" "}
-                          {formatCurrency(
-                            inst.remainingAmountCents
-                              ? inst.remainingAmountCents / 100
-                              : inst.totalAmount -
-                                  inst.installmentAmount * paid,
-                            account.currency,
-                          )}
+                          {formatCurrency(remainingAmount, account.currency)}
                         </Typography>
                       </View>
                     </View>
@@ -928,6 +1141,27 @@ export default function AccountDetailScreen() {
                           Recargo: +{formatCurrency(interest, account.currency)}
                         </Typography>
                       </View>
+                    )}
+
+                    {/* Botón para adelantar cuotas */}
+                    {inst.status === "active" && remainingCount > 0 && (
+                      <Button
+                        title={
+                          remainingCount === 1
+                            ? "Adelantar última cuota"
+                            : `Adelantar cuotas (${remainingCount} rest.)`
+                        }
+                        size="sm"
+                        variant="secondary"
+                        icon={
+                          <MaterialCommunityIcons
+                            name="fast-forward"
+                            size={16}
+                            color={colors.primary[500]}
+                          />
+                        }
+                        onPress={() => handleOpenPrepayInstallment(inst)}
+                      />
                     )}
                   </Card>
                 );
@@ -1700,6 +1934,674 @@ export default function AccountDetailScreen() {
             </View>
           </Pressable>
         </Pressable>
+      </Modal>
+
+      {/* ── MODAL: Pago adelantado a la tarjeta ────────────────────── */}
+      <Modal
+        visible={showAdvancePayModal}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setShowAdvancePayModal(false)}
+      >
+        <View className="flex-1 bg-black/60 justify-end">
+          <View className="bg-surface-800 rounded-t-3xl p-6 gap-4 max-h-[90%]">
+            <View className="flex-row items-center justify-between pb-2 border-b border-surface-700">
+              <View className="flex-row items-center gap-2.5 flex-1">
+                <View className="w-9 h-9 rounded-xl bg-primary-600/15 items-center justify-center">
+                  <MaterialCommunityIcons
+                    name="cash-fast"
+                    size={20}
+                    color={colors.primary[600]}
+                  />
+                </View>
+                <View className="flex-1">
+                  <Typography variant="h3">Pago adelantado</Typography>
+                  <Typography variant="caption" muted numberOfLines={1}>
+                    {account.name} ({account.currency})
+                  </Typography>
+                </View>
+              </View>
+              <Pressable
+                onPress={() => setShowAdvancePayModal(false)}
+                className="p-1.5 rounded-full bg-surface-700"
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={20}
+                  color={colors.text.primary}
+                />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerClassName="gap-4 pb-2"
+            >
+              {/* Estado actual de la tarjeta */}
+              <View className="bg-surface-700/50 rounded-2xl p-3.5 gap-2 border border-surface-600/40">
+                <View className="flex-row justify-between">
+                  <Typography variant="caption" muted>
+                    {creditBalance > 0 ? "Saldo a favor actual" : "Deuda actual del período"}
+                  </Typography>
+                  <Typography
+                    className={`text-xs font-bold ${
+                      creditBalance > 0
+                        ? "text-success-500"
+                        : currentDebt > 0
+                          ? "text-warning-500"
+                          : "text-text-primary"
+                    }`}
+                  >
+                    {creditBalance > 0
+                      ? `+${formatCurrency(creditBalance, account.currency)}`
+                      : formatCurrency(currentDebt, account.currency)}
+                  </Typography>
+                </View>
+                {futureInstallmentsDebt > 0 && (
+                  <View className="flex-row justify-between">
+                    <Typography variant="caption" muted>
+                      Cuotas futuras comprometidas
+                    </Typography>
+                    <Typography className="text-xs font-semibold text-text-primary">
+                      {formatCurrency(futureInstallmentsDebt, account.currency)}
+                    </Typography>
+                  </View>
+                )}
+                {limit > 0 && (
+                  <View className="flex-row justify-between pt-1.5 border-t border-surface-600/40">
+                    <Typography variant="caption" muted>
+                      Disponible actual
+                    </Typography>
+                    <Typography className="text-xs font-bold text-primary-500">
+                      {formatCurrency(availableLimit, account.currency)}
+                    </Typography>
+                  </View>
+                )}
+              </View>
+
+              {/* Atajos rápidos de monto */}
+              {(currentDebt > 0 || totalCommitted > 0) && (
+                <View className="flex-row flex-wrap gap-2">
+                  {currentDebt > 0 && (
+                    <Pressable
+                      onPress={() =>
+                        setAdvancePayAmount(numberToMoneyInput(currentDebt))
+                      }
+                      className="px-3 py-1.5 rounded-full bg-surface-700 border border-surface-600/60 active:opacity-80"
+                    >
+                      <Typography className="text-xs font-semibold text-text-primary">
+                        Deuda actual: {formatCurrency(currentDebt, account.currency)}
+                      </Typography>
+                    </Pressable>
+                  )}
+                  {totalCommitted > 0 && totalCommitted !== currentDebt && (
+                    <Pressable
+                      onPress={() =>
+                        setAdvancePayAmount(numberToMoneyInput(totalCommitted))
+                      }
+                      className="px-3 py-1.5 rounded-full bg-primary-600/15 border border-primary-600/30 active:opacity-80"
+                    >
+                      <Typography className="text-xs font-semibold text-primary-500">
+                        Total (con cuotas):{" "}
+                        {formatCurrency(totalCommitted, account.currency)}
+                      </Typography>
+                    </Pressable>
+                  )}
+                </View>
+              )}
+
+              {/* Input monto en moneda de la tarjeta */}
+              <View className="gap-1.5">
+                <Typography variant="label">
+                  Monto a abonar ({account.currency})
+                </Typography>
+                <TextInput
+                  value={advancePayAmount}
+                  onChangeText={(txt) => {
+                    setAdvancePayAmount(formatMoneyInput(txt));
+                    setAdvancePayError(null);
+                  }}
+                  placeholder="0"
+                  keyboardType="decimal-pad"
+                  className="bg-surface-700/70 px-4 py-3 rounded-2xl text-text-primary text-xl font-bold border border-surface-600/50"
+                  placeholderTextColor={colors.text.muted}
+                />
+              </View>
+
+              {/* Vista previa en vivo del impacto en el disponible */}
+              {(() => {
+                const parsedAmt = parseMoneyInput(advancePayAmount);
+                if (isNaN(parsedAmt) || parsedAmt <= 0) return null;
+                const projected = calculateCreditCardMetrics(
+                  account.balance + parsedAmt,
+                  account.creditLimit,
+                  futureInstallmentsDebt,
+                );
+                return (
+                  <View className="bg-success-500/10 border border-success-500/25 rounded-2xl p-3 gap-1">
+                    <View className="flex-row items-center gap-1.5">
+                      <MaterialCommunityIcons
+                        name="check-circle-outline"
+                        size={16}
+                        color="#17b26a"
+                      />
+                      <Typography className="text-xs font-bold text-success-500">
+                        {limit > 0
+                          ? `Nuevo disponible: ${formatCurrency(projected.availableLimit, account.currency)}`
+                          : `Nuevo comprometido: ${formatCurrency(projected.totalCommitted, account.currency)}`}
+                      </Typography>
+                    </View>
+                    {projected.creditBalance > 0 && (
+                      <Typography variant="caption" muted className="text-[11px]">
+                        Generará un saldo a favor de +
+                        {formatCurrency(projected.creditBalance, account.currency)}{" "}
+                        que se descontará automáticamente al cerrar el resumen.
+                      </Typography>
+                    )}
+                  </View>
+                );
+              })()}
+
+              {/* Cuenta de origen */}
+              <View className="gap-1.5">
+                <Typography variant="label">Pagar desde cuenta</Typography>
+                {debitAccounts.length === 0 ? (
+                  <Typography variant="caption" muted>
+                    No tienes cuentas bancarias o de efectivo disponibles para abonar.
+                  </Typography>
+                ) : (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                  >
+                    {debitAccounts.map((fromAcc) => {
+                      const isSelected = advancePayFromId === fromAcc.id;
+                      return (
+                        <Pressable
+                          key={fromAcc.id}
+                          onPress={() => {
+                            setAdvancePayFromId(fromAcc.id);
+                            setAdvancePayFromAmount("");
+                            setAdvancePayError(null);
+                          }}
+                          className={`px-3.5 py-2.5 rounded-xl border mr-2 ${
+                            isSelected
+                              ? "bg-primary-600 border-primary-600"
+                              : "bg-surface-700/60 border-surface-600/40"
+                          }`}
+                        >
+                          <Typography
+                            className={`text-xs font-semibold ${
+                              isSelected ? "text-white" : "text-text-primary"
+                            }`}
+                          >
+                            {fromAcc.name}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            className={`text-[10px] ${
+                              isSelected ? "text-white/80" : "text-text-muted"
+                            }`}
+                          >
+                            {formatCurrency(fromAcc.balance, fromAcc.currency)}
+                          </Typography>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+              </View>
+
+              {/* Monto equivalente si cambia la moneda */}
+              {(() => {
+                const selectedFrom = debitAccounts.find(
+                  (a) => a.id === advancePayFromId,
+                );
+                if (!selectedFrom || selectedFrom.currency === account.currency) {
+                  return null;
+                }
+                return (
+                  <View className="gap-1.5">
+                    <Typography variant="label">
+                      Monto a debitar de {selectedFrom.name} ({selectedFrom.currency})
+                    </Typography>
+                    <TextInput
+                      value={advancePayFromAmount}
+                      onChangeText={(txt) => {
+                        setAdvancePayFromAmount(formatMoneyInput(txt));
+                        setAdvancePayError(null);
+                      }}
+                      placeholder="0"
+                      keyboardType="decimal-pad"
+                      className="bg-surface-700/70 px-4 py-3 rounded-2xl text-text-primary text-base font-bold border border-surface-600/50"
+                      placeholderTextColor={colors.text.muted}
+                    />
+                  </View>
+                );
+              })()}
+
+              {/* Nota opcional */}
+              <View className="gap-1.5">
+                <Typography variant="label">Nota (opcional)</Typography>
+                <TextInput
+                  value={advancePayNote}
+                  onChangeText={setAdvancePayNote}
+                  placeholder="Ej. Adelanto antes del cierre para liberar cupo"
+                  className="bg-surface-700/70 px-3.5 py-2.5 rounded-xl text-text-primary text-sm border border-surface-600/50"
+                  placeholderTextColor={colors.text.muted}
+                />
+              </View>
+
+              {advancePayError && (
+                <View className="bg-danger-500/10 border border-danger-500/30 rounded-xl p-2.5">
+                  <Typography className="text-xs text-danger-500 font-medium">
+                    {advancePayError}
+                  </Typography>
+                </View>
+              )}
+
+              <View className="flex-row gap-3 pt-1">
+                <Button
+                  title="Cancelar"
+                  variant="ghost"
+                  className="flex-1"
+                  onPress={() => setShowAdvancePayModal(false)}
+                />
+                <Button
+                  title="Confirmar pago"
+                  className="flex-1"
+                  onPress={handleConfirmAdvancePay}
+                  loading={createTxMutation.isPending}
+                  disabled={!advancePayFromId || !advancePayAmount}
+                />
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── MODAL: Adelantar cuotas de una compra ─────────────────── */}
+      <Modal
+        visible={Boolean(installmentToPrepay)}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setInstallmentToPrepay(null)}
+      >
+        <View className="flex-1 bg-black/60 justify-end">
+          <View className="bg-surface-800 rounded-t-3xl p-6 gap-4 max-h-[90%]">
+            <View className="flex-row items-center justify-between pb-2 border-b border-surface-700">
+              <View className="flex-row items-center gap-2.5 flex-1">
+                <View className="w-9 h-9 rounded-xl bg-primary-600/15 items-center justify-center">
+                  <MaterialCommunityIcons
+                    name="fast-forward"
+                    size={20}
+                    color={colors.primary[600]}
+                  />
+                </View>
+                <View className="flex-1">
+                  <Typography variant="h3">Adelantar cuotas</Typography>
+                  <Typography variant="caption" muted numberOfLines={1}>
+                    {installmentToPrepay?.description}
+                  </Typography>
+                </View>
+              </View>
+              <Pressable
+                onPress={() => setInstallmentToPrepay(null)}
+                className="p-1.5 rounded-full bg-surface-700"
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={20}
+                  color={colors.text.primary}
+                />
+              </Pressable>
+            </View>
+
+            {installmentToPrepay && (() => {
+              const paidCount = installmentToPrepay.paidInstallmentsCount ?? 0;
+              const totalCount = installmentToPrepay.installmentsCount;
+              const remainingCount = Math.max(0, totalCount - paidCount);
+              const schedule = splitInstallments(
+                installmentToPrepay.totalAmountCents,
+                totalCount,
+              );
+              const numericCount =
+                prepayCount === "all"
+                  ? remainingCount
+                  : Math.max(1, Math.min(prepayCount, remainingCount));
+              let prepayCents = 0;
+              for (let i = 0; i < numericCount; i++) {
+                const idx = paidCount + i;
+                prepayCents +=
+                  schedule[idx] ?? installmentToPrepay.installmentAmountCents;
+              }
+              const prepayAmount = fromCents(prepayCents);
+              const selectedFrom = prepayPayNow
+                ? debitAccounts.find((a) => a.id === prepayFromId)
+                : undefined;
+
+              return (
+                <ScrollView
+                  showsVerticalScrollIndicator={false}
+                  contentContainerClassName="gap-4 pb-2"
+                >
+                  {/* Selector de cantidad de cuotas */}
+                  <View className="gap-2">
+                    <Typography variant="label">
+                      ¿Cuántas cuotas deseas adelantar? ({remainingCount} restantes)
+                    </Typography>
+                    <View className="flex-row items-center gap-2">
+                      <Pressable
+                        onPress={() =>
+                          setPrepayCount(Math.max(1, numericCount - 1))
+                        }
+                        disabled={numericCount <= 1}
+                        className={`w-10 h-10 rounded-xl items-center justify-center border border-surface-600/60 ${
+                          numericCount <= 1
+                            ? "bg-surface-700/40 opacity-50"
+                            : "bg-surface-700 active:opacity-80"
+                        }`}
+                      >
+                        <MaterialCommunityIcons
+                          name="minus"
+                          size={18}
+                          color={colors.text.primary}
+                        />
+                      </Pressable>
+                      <View className="flex-1 bg-surface-700/60 py-2.5 px-3 rounded-xl items-center border border-surface-600/40">
+                        <Typography className="text-base font-bold text-text-primary">
+                          {numericCount === remainingCount
+                            ? `Todas (${remainingCount} ${remainingCount === 1 ? "cuota" : "cuotas"})`
+                            : `${numericCount} ${numericCount === 1 ? "cuota" : "cuotas"}`}
+                        </Typography>
+                        <Typography variant="caption" className="text-primary-500 font-semibold">
+                          {formatCurrency(prepayAmount, account.currency)}
+                        </Typography>
+                      </View>
+                      <Pressable
+                        onPress={() =>
+                          setPrepayCount(
+                            Math.min(remainingCount, numericCount + 1),
+                          )
+                        }
+                        disabled={numericCount >= remainingCount}
+                        className={`w-10 h-10 rounded-xl items-center justify-center border border-surface-600/60 ${
+                          numericCount >= remainingCount
+                            ? "bg-surface-700/40 opacity-50"
+                            : "bg-surface-700 active:opacity-80"
+                        }`}
+                      >
+                        <MaterialCommunityIcons
+                          name="plus"
+                          size={18}
+                          color={colors.text.primary}
+                        />
+                      </Pressable>
+                    </View>
+
+                    {remainingCount > 1 && (
+                      <View className="flex-row flex-wrap gap-2 mt-1">
+                        <Pressable
+                          onPress={() => setPrepayCount(1)}
+                          className={`px-3 py-1.5 rounded-full border ${
+                            numericCount === 1 && prepayCount !== "all"
+                              ? "bg-primary-600 border-primary-600"
+                              : "bg-surface-700/60 border-surface-600/40"
+                          }`}
+                        >
+                          <Typography
+                            className={`text-xs font-semibold ${
+                              numericCount === 1 && prepayCount !== "all"
+                                ? "text-white"
+                                : "text-text-primary"
+                            }`}
+                          >
+                            1 cuota
+                          </Typography>
+                        </Pressable>
+                        {remainingCount > 3 && (
+                          <Pressable
+                            onPress={() => setPrepayCount(3)}
+                            className={`px-3 py-1.5 rounded-full border ${
+                              numericCount === 3 && prepayCount !== "all"
+                                ? "bg-primary-600 border-primary-600"
+                                : "bg-surface-700/60 border-surface-600/40"
+                            }`}
+                          >
+                            <Typography
+                              className={`text-xs font-semibold ${
+                                numericCount === 3 && prepayCount !== "all"
+                                  ? "text-white"
+                                  : "text-text-primary"
+                              }`}
+                            >
+                              3 cuotas
+                            </Typography>
+                          </Pressable>
+                        )}
+                        <Pressable
+                          onPress={() => setPrepayCount("all")}
+                          className={`px-3 py-1.5 rounded-full border ${
+                            prepayCount === "all" || numericCount === remainingCount
+                              ? "bg-primary-600 border-primary-600"
+                              : "bg-surface-700/60 border-surface-600/40"
+                          }`}
+                        >
+                          <Typography
+                            className={`text-xs font-semibold ${
+                              prepayCount === "all" || numericCount === remainingCount
+                                ? "text-white"
+                                : "text-text-primary"
+                            }`}
+                          >
+                            Cancelar todas ({remainingCount})
+                          </Typography>
+                        </Pressable>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Modo de adelanto */}
+                  <View className="gap-2">
+                    <Typography variant="label">¿Cómo deseas aplicarlas?</Typography>
+                    <View className="gap-2">
+                      <Pressable
+                        onPress={() => {
+                          setPrepayPayNow(true);
+                          setPrepayError(null);
+                        }}
+                        disabled={debitAccounts.length === 0}
+                        className={`p-3 rounded-2xl border ${
+                          prepayPayNow
+                            ? "bg-primary-600/12 border-primary-600"
+                            : "bg-surface-700/50 border-surface-600/40"
+                        } ${debitAccounts.length === 0 ? "opacity-50" : ""}`}
+                      >
+                        <View className="flex-row items-center gap-2">
+                          <MaterialCommunityIcons
+                            name={
+                              prepayPayNow
+                                ? "radiobox-marked"
+                                : "radiobox-blank"
+                            }
+                            size={18}
+                            color={
+                              prepayPayNow
+                                ? colors.primary[600]
+                                : colors.text.muted
+                            }
+                          />
+                          <Typography className="text-xs font-bold text-text-primary">
+                            Pagar ahora desde una cuenta (libera límite)
+                          </Typography>
+                        </View>
+                        <Typography
+                          variant="caption"
+                          muted
+                          className="text-[11px] ml-6 mt-0.5"
+                        >
+                          Descuenta el monto de tu banco/efectivo hoy y libera{" "}
+                          {formatCurrency(prepayAmount, account.currency)} de cupo
+                          disponible al instante.
+                        </Typography>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => {
+                          setPrepayPayNow(false);
+                          setPrepayError(null);
+                        }}
+                        className={`p-3 rounded-2xl border ${
+                          !prepayPayNow
+                            ? "bg-primary-600/12 border-primary-600"
+                            : "bg-surface-700/50 border-surface-600/40"
+                        }`}
+                      >
+                        <View className="flex-row items-center gap-2">
+                          <MaterialCommunityIcons
+                            name={
+                              !prepayPayNow
+                                ? "radiobox-marked"
+                                : "radiobox-blank"
+                            }
+                            size={18}
+                            color={
+                              !prepayPayNow
+                                ? colors.primary[600]
+                                : colors.text.muted
+                            }
+                          />
+                          <Typography className="text-xs font-bold text-text-primary">
+                            Cargar al resumen actual (pagar al cierre)
+                          </Typography>
+                        </View>
+                        <Typography
+                          variant="caption"
+                          muted
+                          className="text-[11px] ml-6 mt-0.5"
+                        >
+                          Trae estas cuotas al período actual de la tarjeta sin
+                          debitar de otra cuenta todavía.
+                        </Typography>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  {/* Selector de cuenta de origen si paga ahora */}
+                  {prepayPayNow && debitAccounts.length > 0 && (
+                    <View className="gap-1.5">
+                      <Typography variant="label">Pagar desde cuenta</Typography>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                      >
+                        {debitAccounts.map((fromAcc) => {
+                          const isSelected = prepayFromId === fromAcc.id;
+                          return (
+                            <Pressable
+                              key={fromAcc.id}
+                              onPress={() => {
+                                setPrepayFromId(fromAcc.id);
+                                setPrepayFromAmount("");
+                                setPrepayError(null);
+                              }}
+                              className={`px-3.5 py-2.5 rounded-xl border mr-2 ${
+                                isSelected
+                                  ? "bg-primary-600 border-primary-600"
+                                  : "bg-surface-700/60 border-surface-600/40"
+                              }`}
+                            >
+                              <Typography
+                                className={`text-xs font-semibold ${
+                                  isSelected ? "text-white" : "text-text-primary"
+                                }`}
+                              >
+                                {fromAcc.name}
+                              </Typography>
+                              <Typography
+                                variant="caption"
+                                className={`text-[10px] ${
+                                  isSelected
+                                    ? "text-white/80"
+                                    : "text-text-muted"
+                                }`}
+                              >
+                                {formatCurrency(fromAcc.balance, fromAcc.currency)}
+                              </Typography>
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                  )}
+
+                  {/* Monto equivalente si cambia la moneda */}
+                  {selectedFrom && selectedFrom.currency !== account.currency && (
+                    <View className="gap-1.5">
+                      <Typography variant="label">
+                        Monto a debitar de {selectedFrom.name} (
+                        {selectedFrom.currency})
+                      </Typography>
+                      <TextInput
+                        value={prepayFromAmount}
+                        onChangeText={(txt) => {
+                          setPrepayFromAmount(formatMoneyInput(txt));
+                          setPrepayError(null);
+                        }}
+                        placeholder="0"
+                        keyboardType="decimal-pad"
+                        className="bg-surface-700/70 px-4 py-3 rounded-2xl text-text-primary text-base font-bold border border-surface-600/50"
+                        placeholderTextColor={colors.text.muted}
+                      />
+                    </View>
+                  )}
+
+                  {/* Nota opcional */}
+                  <View className="gap-1.5">
+                    <Typography variant="label">Nota (opcional)</Typography>
+                    <TextInput
+                      value={prepayNote}
+                      onChangeText={setPrepayNote}
+                      placeholder="Ej. Cancelación anticipada de cuotas"
+                      className="bg-surface-700/70 px-3.5 py-2.5 rounded-xl text-text-primary text-sm border border-surface-600/50"
+                      placeholderTextColor={colors.text.muted}
+                    />
+                  </View>
+
+                  {prepayError && (
+                    <View className="bg-danger-500/10 border border-danger-500/30 rounded-xl p-2.5">
+                      <Typography className="text-xs text-danger-500 font-medium">
+                        {prepayError}
+                      </Typography>
+                    </View>
+                  )}
+
+                  <View className="flex-row gap-3 pt-1">
+                    <Button
+                      title="Cancelar"
+                      variant="ghost"
+                      className="flex-1"
+                      onPress={() => setInstallmentToPrepay(null)}
+                    />
+                    <Button
+                      title={
+                        prepayPayNow
+                          ? "Adelantar y pagar"
+                          : "Adelantar al período"
+                      }
+                      className="flex-1"
+                      onPress={handleConfirmPrepayInstallment}
+                      loading={prepayInstallmentMutation.isPending}
+                      disabled={prepayPayNow && !prepayFromId}
+                    />
+                  </View>
+                </ScrollView>
+              );
+            })()}
+          </View>
+        </View>
       </Modal>
 
       {/* ── Modal de Confirmación Unificado ────────────────── */}

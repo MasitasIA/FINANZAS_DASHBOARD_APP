@@ -16,7 +16,7 @@ export function useAccounts() {
   return useQuery({
     queryKey: accountKeys.lists(),
     queryFn:  () => accountsService.list(),
-    staleTime: 1000 * 60 * 2, // 2 minutos
+    staleTime: 0,
   });
 }
 

@@ -3,6 +3,8 @@ import type {
   ApiResponse,
   CreditCardInstallment,
   CreateInstallmentPayload,
+  PrepayInstallmentPayload,
+  PrepayInstallmentResponse,
 } from "@/types";
 
 export const installmentsService = {
@@ -15,6 +17,16 @@ export const installmentsService = {
     data: CreateInstallmentPayload,
   ): Promise<ApiResponse<CreditCardInstallment>> => {
     return api.post<ApiResponse<CreditCardInstallment>>("/installments", data);
+  },
+
+  prepay: (
+    id: string,
+    data: PrepayInstallmentPayload,
+  ): Promise<ApiResponse<PrepayInstallmentResponse>> => {
+    return api.post<ApiResponse<PrepayInstallmentResponse>>(
+      `/installments/${id}/prepay`,
+      data,
+    );
   },
 
   cancel: (id: string): Promise<ApiResponse<{ success: boolean }>> => {

@@ -52,9 +52,9 @@ export default function AccountsScreen() {
     // Dinero disponible total: cuentas (incluyendo saldos negativos) + metas
     const available = bankBalance + savedInGoals;
 
-    // Deuda total: tarjetas de crédito + cuentas con saldo negativo
+    // Deuda total: tarjetas de crédito en negativo + cuentas con saldo negativo
     const creditDebt = currAccounts
-      .filter((a) => a.type === "credit")
+      .filter((a) => a.type === "credit" && a.balance < 0)
       .reduce((sum, a) => sum + Math.abs(a.balance), 0);
 
     const negativeAccountsDebt = currAccounts
@@ -63,12 +63,8 @@ export default function AccountsScreen() {
 
     const debt = creditDebt + negativeAccountsDebt;
 
-    // Patrimonio neto: cuentas (restando saldos negativos y deuda de tarjetas) + metas ahorradas
-    const accountsNet = currAccounts.reduce(
-      (sum, a) =>
-        sum + (a.type === "credit" ? -Math.abs(a.balance) : a.balance),
-      0,
-    );
+    // Patrimonio neto: suma algebraica de todas las cuentas (deudas son negativas, saldo a favor en tarjeta es positivo) + metas ahorradas
+    const accountsNet = currAccounts.reduce((sum, a) => sum + a.balance, 0);
     const net = accountsNet + savedInGoals;
 
     return {

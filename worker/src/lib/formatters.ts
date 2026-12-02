@@ -12,6 +12,10 @@ export function toCamelCaseAccount(row: any) {
       : row.credit_limit != null
         ? Math.round(row.credit_limit * 100)
         : undefined;
+  const futureInstallmentsDebtCents =
+    row.future_installments_cents != null
+      ? Math.max(0, Math.round(Number(row.future_installments_cents)))
+      : undefined;
 
   return {
     id: row.id,
@@ -25,6 +29,11 @@ export function toCamelCaseAccount(row: any) {
     creditLimit:
       creditLimitCents != null ? creditLimitCents / 100 : row.credit_limit,
     creditLimitCents,
+    futureInstallmentsDebt:
+      futureInstallmentsDebtCents != null
+        ? futureInstallmentsDebtCents / 100
+        : undefined,
+    futureInstallmentsDebtCents,
     closingDay: row.closing_day,
     dueDay: row.due_day,
     createdAt: row.created_at,
@@ -120,12 +129,14 @@ export function toCamelCaseStatementPayment(row: any) {
     statementId: row.statement_id,
     accountId: row.account_id,
     fromAccountId: row.from_account_id,
+    fromAccountName: row.from_account_name ?? undefined,
     transactionId: row.transaction_id ?? undefined,
     userId: row.user_id,
     authorName: row.author_name ?? undefined,
     amount: amountCents / 100,
     amountCents,
     currency: row.currency || "ARS",
+    paymentType: row.payment_type ?? undefined,
     date: row.date,
     note: row.note ?? undefined,
     createdAt: row.created_at,

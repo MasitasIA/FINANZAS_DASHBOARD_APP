@@ -8,6 +8,7 @@ import {
   splitInstallments,
   calculateInterest,
   formatCents,
+  calculateCreditCardMetrics,
 } from "../money";
 import {
   formatMoneyInput,
@@ -135,6 +136,47 @@ describe("Utilidades Financieras y Precisión Monetaria (money.ts)", () => {
       expect(numberToMoneyInput(1000000)).toBe("1.000.000");
       expect(numberToMoneyInput(1250.5)).toBe("1.250,5");
       expect(numberToMoneyInput(-45000)).toBe("-45.000");
+    });
+  });
+
+  describe("calculateCreditCardMetrics (Cupo real con cuotas futuras y pago adelantado)", () => {
+    it("descuenta las cuotas futuras del límite disponible desde el día de la compra", () => {
+      // Límite $1.000.000, cuota 1 ya devengada (-$100.000), 5 cuotas futuras pendientes ($500.000)
+      const m = calculateCreditCardMetrics(-100000, 1000000, 500000);
+      expect(m.currentDebt).toBe(100000);
+      expect(m.creditBalance).toBe(0);
+      expect(m.futureInstallmentsDebt).toBe(500000);
+      expect(m.totalCommitted).toBe(600000);
+      expect(m.availableLimit).toBe(400000);
+      expect(m.usagePercent).toBe(60);
+    });
+
+    it("un pago adelantado que genera saldo a favor compensa cuotas futuras y libera límite", () => {
+      // Límite $1.000.000, pagó $300.000 cuando debía $100.000 -> balance +$200.000, cuotas futuras $500.000
+      const m = calculateCreditCardMetrics(200000, 1000000, 500000);
+      expect(m.currentDebt).toBe(0);
+      expect(m.creditBalance).toBe(200000);
+      expect(m.futureInstallmentsDebt).toBe(500000);
+      expect(m.totalCommitted).toBe(300000); // 500k - 200k saldo a favor
+      expect(m.availableLimit).toBe(700000); // 1M + 200k - 500k
+      expect(m.usagePercent).toBe(30);
+    });
+
+    it("un pago adelantado mayor que todo lo comprometido aumenta el disponible por encima del límite", () => {
+      // Límite $500.000, saldo a favor +$100.000, sin cuotas futuras
+      const m = calculateCreditCardMetrics(100000, 500000, 0);
+      expect(m.currentDebt).toBe(0);
+      expect(m.creditBalance).toBe(100000);
+      expect(m.totalCommitted).toBe(0);
+      expect(m.availableLimit).toBe(600000);
+      expect(m.usagePercent).toBe(0);
+    });
+
+    it("acota disponible en 0 y uso en 100% cuando la deuda + cuotas exceden el límite", () => {
+      const m = calculateCreditCardMetrics(-400000, 500000, 300000);
+      expect(m.totalCommitted).toBe(700000);
+      expect(m.availableLimit).toBe(0);
+      expect(m.usagePercent).toBe(100);
     });
   });
 });

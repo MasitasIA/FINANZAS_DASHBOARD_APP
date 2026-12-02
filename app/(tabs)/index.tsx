@@ -296,25 +296,18 @@ export default function DashboardScreen() {
     return acc;
   }, {});
 
-  // Deuda / saldos negativos acumulados por moneda (tarjetas de crédito + cuentas en negativo)
+  // Deuda / saldos negativos acumulados por moneda (tarjetas de crédito con deuda + cuentas en negativo)
   const debtByCurrency = accounts.reduce<Record<string, number>>((acc, a) => {
     const curr = a.currency || "ARS";
-    const negativeAmount =
-      a.type === "credit"
-        ? Math.abs(a.balance)
-        : a.balance < 0
-          ? Math.abs(a.balance)
-          : 0;
+    const negativeAmount = a.balance < 0 ? Math.abs(a.balance) : 0;
     acc[curr] = (acc[curr] ?? 0) + negativeAmount;
     return acc;
   }, {});
 
-  // Balances desglosados por moneda (incluye cuentas positivas, resta saldos negativos/tarjetas y suma metas)
+  // Balances desglosados por moneda (suma algebraica: deudas son negativas, saldo a favor es positivo, más metas)
   const balancesByCurrency = accounts.reduce<Record<string, number>>(
     (acc, a) => {
-      const effectiveBalance =
-        a.type === "credit" ? -Math.abs(a.balance) : a.balance;
-      acc[a.currency] = (acc[a.currency] ?? 0) + effectiveBalance;
+      acc[a.currency] = (acc[a.currency] ?? 0) + a.balance;
       return acc;
     },
     {},
@@ -377,7 +370,10 @@ export default function DashboardScreen() {
       .reduce((sum, r) => sum + r.amount, 0);
 
     const creditDebt = accounts
-      .filter((a) => a.currency === primaryCurr && a.type === "credit")
+      .filter(
+        (a) =>
+          a.currency === primaryCurr && a.type === "credit" && a.balance < 0,
+      )
       .reduce((sum, a) => sum + Math.abs(a.balance), 0);
 
     const committed = pendingRecurring + creditDebt;

@@ -226,17 +226,46 @@ export async function handleStatements(
       previousBalanceCents + chargesCents + installmentsCents + interestCents;
     const minimumDueCents = Math.round(totalDueCents * 0.1);
 
-    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    // Detectar pagos adelantados hechos durante el período (sin statement_id aún)
+    // para acreditarlos automáticamente y evitar doble cobro al cerrar el resumen
+    const advancePaymentsRows = (
+      await env.DB.prepare(
+        `SELECT id, account_id AS from_account_id, user_id, author_name,
+                COALESCE(to_amount_cents, amount_cents) AS paid_cents,
+                currency, date, note
+         FROM transactions
+         WHERE to_account_id = ? AND type = 'transfer' AND statement_id IS NULL
+           AND date BETWEEN ? AND ?
+         ORDER BY date ASC, created_at ASC`,
+      )
+        .bind(accountId, periodStart, closingDate)
+        .all()
+    ).results as any[];
 
-    await env.DB.prepare(
-      `INSERT INTO credit_card_statements (
-         id, user_id, account_id, period_start, closing_date, due_date,
-         previous_balance_cents, charges_cents, installments_cents,
-         interest_cents, total_due_cents, minimum_due_cents,
-         paid_amount_cents, status
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'closed')`,
-    )
-      .bind(
+    const advancePaidCents = advancePaymentsRows.reduce(
+      (sum, r) => sum + Math.max(0, Number(r.paid_cents || 0)),
+      0,
+    );
+    const initialPaidCents = Math.min(totalDueCents, advancePaidCents);
+    const initialStatus =
+      totalDueCents > 0 && initialPaidCents >= totalDueCents
+        ? "paid_full"
+        : initialPaidCents > 0
+          ? "paid_partial"
+          : "closed";
+
+    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    const cardCurrency = String(account.currency || "ARS");
+
+    const batchStmts: any[] = [
+      env.DB.prepare(
+        `INSERT INTO credit_card_statements (
+           id, user_id, account_id, period_start, closing_date, due_date,
+           previous_balance_cents, charges_cents, installments_cents,
+           interest_cents, total_due_cents, minimum_due_cents,
+           paid_amount_cents, status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
         id,
         userId,
         accountId,
@@ -249,8 +278,41 @@ export async function handleStatements(
         interestCents,
         totalDueCents,
         minimumDueCents,
-      )
-      .run();
+        initialPaidCents,
+        initialStatus,
+      ),
+    ];
+
+    for (const adv of advancePaymentsRows) {
+      const paymentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+      const paidCents = Math.max(1, Number(adv.paid_cents || 0));
+      batchStmts.push(
+        env.DB.prepare("UPDATE transactions SET statement_id = ? WHERE id = ?").bind(
+          id,
+          String(adv.id),
+        ),
+        env.DB.prepare(
+          `INSERT INTO statement_payments (
+             id, statement_id, account_id, from_account_id, transaction_id,
+             user_id, author_name, amount_cents, currency, date, note
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          paymentId,
+          id,
+          accountId,
+          String(adv.from_account_id),
+          String(adv.id),
+          String(adv.user_id || userId),
+          String(adv.author_name || user.displayName || "Usuario"),
+          paidCents,
+          cardCurrency,
+          String(adv.date || closingDate),
+          String(adv.note || "Pago adelantado acreditado al cierre"),
+        ),
+      );
+    }
+
+    await env.DB.batch(batchStmts);
 
     const created = await env.DB.prepare(
       "SELECT * FROM credit_card_statements WHERE id = ?",
@@ -258,7 +320,26 @@ export async function handleStatements(
       .bind(id)
       .first();
 
-    return success(toCamelCaseStatement(created, []), 201);
+    const createdPayments = (
+      await env.DB.prepare(
+        `SELECT sp.*,
+                fa.name AS from_account_name,
+                CASE
+                  WHEN sp.amount_cents >= s.total_due_cents THEN 'full'
+                  WHEN sp.amount_cents = s.minimum_due_cents THEN 'minimum'
+                  ELSE 'partial'
+                END AS payment_type
+         FROM statement_payments sp
+         JOIN credit_card_statements s ON sp.statement_id = s.id
+         LEFT JOIN accounts fa ON sp.from_account_id = fa.id
+         WHERE sp.statement_id = ?
+         ORDER BY sp.date DESC, sp.created_at DESC`,
+      )
+        .bind(id)
+        .all()
+    ).results as any[];
+
+    return success(toCamelCaseStatement(created, createdPayments), 201);
   }
 
   // POST /statements/:id/pay
