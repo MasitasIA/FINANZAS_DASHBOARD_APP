@@ -14,6 +14,7 @@ import {
   Button,
   Card,
   ColorPicker,
+  DatePickerInput,
   IconPicker,
   Typography,
 } from "@/components/ui";
@@ -239,19 +240,18 @@ export default function NewGoalScreen() {
             </View>
 
             <View className="mt-1">
-              <Typography variant="caption" muted className="mb-1">
-                O escribe una fecha específica (DD/MM/AAAA):
+              <Typography variant="caption" muted className="mb-1.5">
+                O elige una fecha específica en el calendario:
               </Typography>
-              <TextInput
+              <DatePickerInput
                 value={customDeadline}
-                onChangeText={(val) => {
+                onChange={(val) => {
                   setCustomDeadline(val);
-                  setDeadlineMonths(-1);
+                  setDeadlineMonths(val ? -1 : 0);
                 }}
-                placeholder="Ej: 31/12/2025"
-                placeholderTextColor={colors.text.muted}
-                className="text-base text-text-primary bg-surface-700/60 px-3 py-2 rounded-xl"
-                style={{ fontFamily: "Inter_400Regular" }}
+                placeholder="Seleccionar fecha en calendario"
+                title="Fecha límite de la meta"
+                allowClear
               />
             </View>
           </Card>

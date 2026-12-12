@@ -10,12 +10,13 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   Button,
   Card,
   ColorPicker,
+  DatePickerInput,
   IconPicker,
   Typography,
 } from "@/components/ui";
@@ -75,6 +76,7 @@ const REMINDER_TIME_PRESETS = ["09:00", "13:00", "18:00", "21:00"];
 
 export default function RecurringExpensesScreen() {
   const { colors } = useAppTheme();
+  const { itemId } = useLocalSearchParams<{ itemId?: string }>();
   const { data: recurringData, isLoading } = useRecurringExpenses();
   const { data: accountsData } = useAccounts();
   const { data: categoriesData } = useCategories();
@@ -91,8 +93,16 @@ export default function RecurringExpensesScreen() {
   const allCategories = categoriesData?.data ?? [];
   const reminderTime = userSettings?.reminderTime ?? "09:00";
 
+  // Si el usuario tocó un automático puntual desde Inicio/Calendario, mostramos solo ese primero
+  const [dismissedItemId, setDismissedItemId] = useState<string | null>(null);
+  const focusedItemId = itemId && dismissedItemId !== itemId ? itemId : null;
+
   // Pestaña activa: Gastos automáticos vs Ingresos automáticos
   const [activeTab, setActiveTab] = useState<RecurringItemType>("expense");
+
+  const focusedItem = focusedItemId
+    ? (items.find((i) => i.id === focusedItemId) ?? null)
+    : null;
 
   // Modal de configurar hora personal de aviso
   const [showTimeModal, setShowTimeModal] = useState(false);
@@ -111,9 +121,7 @@ export default function RecurringExpensesScreen() {
     useState<string>("cat-services");
   const [name, setName] = useState("");
   const [amount, setAmount] = useState("");
-  const [dueDate, setDueDate] = useState(
-    getLocalDateString(),
-  );
+  const [dueDate, setDueDate] = useState(getLocalDateString());
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [frequency, setFrequency] = useState<RecurringFrequency>("monthly");
   const [isVariable, setIsVariable] = useState<boolean>(false);
@@ -159,7 +167,9 @@ export default function RecurringExpensesScreen() {
   function handleSaveReminderTime() {
     const trimmed = customTimeInput.trim();
     if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(trimmed)) {
-      setTimeError("Ingresa una hora válida en formato 24h HH:mm (ej. 09:00 o 20:30)");
+      setTimeError(
+        "Ingresa una hora válida en formato 24h HH:mm (ej. 09:00 o 20:30)",
+      );
       return;
     }
     updateSettingsMutation.mutate(trimmed, {
@@ -189,8 +199,7 @@ export default function RecurringExpensesScreen() {
   function openCreateModal() {
     setEditingItem(null);
     setItemType(activeTab);
-    const defaultCatId =
-      activeTab === "income" ? "cat-salary" : "cat-services";
+    const defaultCatId = activeTab === "income" ? "cat-salary" : "cat-services";
     const matchingCat =
       allCategories.find((c) => c.id === defaultCatId) ??
       allCategories.find((c) => c.type === activeTab);
@@ -386,9 +395,7 @@ export default function RecurringExpensesScreen() {
   const activeExpenses = items.filter(
     (i) => i.isActive && (i.type || "expense") === "expense",
   );
-  const activeIncomes = items.filter(
-    (i) => i.isActive && i.type === "income",
-  );
+  const activeIncomes = items.filter((i) => i.isActive && i.type === "income");
 
   const totalMonthlyExpensesARS = activeExpenses
     .filter((i) => (i.currency || "ARS") === "ARS")
@@ -400,9 +407,9 @@ export default function RecurringExpensesScreen() {
 
   const netFixedMonthlyARS = totalMonthlyIncomesARS - totalMonthlyExpensesARS;
 
-  const filteredItems = items.filter(
-    (i) => (i.type || "expense") === activeTab,
-  );
+  const filteredItems = focusedItem
+    ? [focusedItem]
+    : items.filter((i) => (i.type || "expense") === activeTab);
 
   const parsedApplyNum = parseMoneyInput(realAmountInput);
   const applyAmountDiffers =
@@ -418,166 +425,205 @@ export default function RecurringExpensesScreen() {
         contentContainerClassName="px-4 pt-4 pb-10"
         showsVerticalScrollIndicator={false}
       >
-        {/* ── Tarjeta Resumen de Flujo Fijo Mensual ────────────────── */}
-        <Card className="p-4 mb-3 gap-3">
-          <View className="flex-row items-center justify-between">
-            <View className="flex-1 mr-2">
-              <Typography variant="label">
-                Balance fijo mensual estimado
-              </Typography>
+        {/* ── Banner enfocado cuando se abre un automático puntual ── */}
+        {focusedItem ? (
+          <View className="flex-row items-center justify-between mb-4 bg-primary-600/10 border border-primary-600/30 px-3.5 py-2.5 rounded-2xl">
+            <View className="flex-row items-center gap-2 flex-1 mr-2">
+              <MaterialCommunityIcons
+                name="lightning-bolt-outline"
+                size={16}
+                color={colors.primary[600]}
+              />
               <Typography
+                variant="caption"
+                className="font-semibold text-primary-600 flex-1"
                 numberOfLines={1}
-                adjustsFontSizeToFit
-                className={`text-2xl font-bold mt-0.5 ${
-                  netFixedMonthlyARS >= 0
-                    ? "text-success-500"
-                    : "text-danger-500"
-                }`}
               >
-                {netFixedMonthlyARS >= 0 ? "+" : ""}
-                {formatCurrency(netFixedMonthlyARS)}{" "}
-                <Typography variant="caption" muted>
-                  / mes
-                </Typography>
+                Automático seleccionado
               </Typography>
             </View>
-
             <Pressable
-              onPress={openCreateModal}
-              className="bg-primary-600 px-3.5 py-2.5 rounded-2xl flex-row items-center gap-1.5 active:opacity-80"
+              onPress={() => {
+                setActiveTab(
+                  focusedItem.type === "income" ? "income" : "expense",
+                );
+                setDismissedItemId(itemId ?? null);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-surface-800 border border-surface-600/60 active:opacity-80"
             >
-              <MaterialCommunityIcons
-                name="plus"
-                size={18}
-                color={colors.white}
-              />
-              <Typography className="text-xs font-bold text-white">
-                {activeTab === "income" ? "Nuevo ingreso" : "Nuevo gasto"}
+              <Typography className="text-xs font-bold text-text-primary">
+                Ver todos ({items.length})
               </Typography>
             </Pressable>
           </View>
-
-          <View className="flex-row gap-2.5 pt-2 border-t border-surface-600/50">
-            <View className="flex-1 bg-surface-900 p-2.5 rounded-2xl border border-surface-600/50">
-              <Typography variant="caption" muted className="text-[11px]">
-                Ingresos automáticos ({activeIncomes.length})
-              </Typography>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="text-sm font-bold text-success-500 mt-0.5"
-              >
-                +{formatCurrency(totalMonthlyIncomesARS)}
-              </Typography>
-            </View>
-
-            <View className="flex-1 bg-surface-900 p-2.5 rounded-2xl border border-surface-600/50">
-              <Typography variant="caption" muted className="text-[11px]">
-                Gastos automáticos ({activeExpenses.length})
-              </Typography>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="text-sm font-bold text-danger-500 mt-0.5"
-              >
-                -{formatCurrency(totalMonthlyExpensesARS)}
-              </Typography>
-            </View>
-          </View>
-        </Card>
-
-        {/* ── Barra de Hora de Consulta Personal por Usuario ───────── */}
-        <Pressable onPress={openTimeSettingsModal} className="mb-4">
-          <Card className="px-3.5 py-3 flex-row items-center justify-between bg-surface-800 border border-surface-600/70">
-            <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-              <View className="w-9 h-9 rounded-2xl bg-warning-500/15 items-center justify-center">
-                <MaterialCommunityIcons
-                  name="clock-alert-outline"
-                  size={18}
-                  color={colors.warning[500]}
-                />
-              </View>
-              <View className="flex-1">
-                <Typography className="text-xs font-bold text-text-primary">
-                  Hora personal de consulta (montos variables)
-                </Typography>
-                <Typography variant="caption" muted className="text-[11px]">
-                  Los fijos se aplican solos; los variables preguntan a las{" "}
-                  <Typography className="text-[11px] font-bold text-text-primary">
-                    {reminderTime} hs
+        ) : (
+          <>
+            {/* ── Tarjeta Resumen de Flujo Fijo Mensual ────────────────── */}
+            <Card className="p-4 mb-3 gap-3">
+              <View className="flex-row items-center justify-between">
+                <View className="flex-1 mr-2">
+                  <Typography variant="label">
+                    Balance fijo mensual estimado
                   </Typography>
-                </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className={`text-2xl font-bold mt-0.5 ${
+                      netFixedMonthlyARS >= 0
+                        ? "text-success-500"
+                        : "text-danger-500"
+                    }`}
+                  >
+                    {netFixedMonthlyARS >= 0 ? "+" : ""}
+                    {formatCurrency(netFixedMonthlyARS)}{" "}
+                    <Typography variant="caption" muted>
+                      / mes
+                    </Typography>
+                  </Typography>
+                </View>
+
+                <Pressable
+                  onPress={openCreateModal}
+                  className="bg-primary-600 px-3.5 py-2.5 rounded-2xl flex-row items-center gap-1.5 active:opacity-80"
+                >
+                  <MaterialCommunityIcons
+                    name="plus"
+                    size={18}
+                    color={colors.white}
+                  />
+                  <Typography className="text-xs font-bold text-white">
+                    {activeTab === "income" ? "Nuevo ingreso" : "Nuevo gasto"}
+                  </Typography>
+                </Pressable>
               </View>
-            </View>
-            <View className="bg-surface-700 px-2.5 py-1.5 rounded-xl flex-row items-center gap-1">
-              <Typography className="text-xs font-bold text-primary-600">
-                {reminderTime}
-              </Typography>
-              <MaterialCommunityIcons
-                name="pencil-outline"
-                size={13}
-                color={colors.primary[600]}
-              />
-            </View>
-          </Card>
-        </Pressable>
 
-        {/* ── Pestañas: Gastos Automáticos vs Ingresos Automáticos ──── */}
-        <View className="flex-row bg-surface-700/80 p-1 rounded-2xl mb-4 border border-surface-600/40">
-          <Pressable
-            onPress={() => setActiveTab("expense")}
-            className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1.5 ${
-              activeTab === "expense" ? "bg-surface-800 shadow-sm" : ""
-            }`}
-          >
-            <MaterialCommunityIcons
-              name="arrow-down-circle-outline"
-              size={16}
-              color={
-                activeTab === "expense"
-                  ? colors.danger[500]
-                  : colors.text.muted
-              }
-            />
-            <Typography
-              className={`text-xs font-semibold ${
-                activeTab === "expense"
-                  ? "text-text-primary"
-                  : "text-text-muted"
-              }`}
-            >
-              Gastos automáticos (
-              {items.filter((i) => (i.type || "expense") === "expense").length})
-            </Typography>
-          </Pressable>
+              <View className="flex-row gap-2.5 pt-2 border-t border-surface-600/50">
+                <View className="flex-1 bg-surface-900 p-2.5 rounded-2xl border border-surface-600/50">
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Ingresos automáticos ({activeIncomes.length})
+                  </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className="text-sm font-bold text-success-500 mt-0.5"
+                  >
+                    +{formatCurrency(totalMonthlyIncomesARS)}
+                  </Typography>
+                </View>
 
-          <Pressable
-            onPress={() => setActiveTab("income")}
-            className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1.5 ${
-              activeTab === "income" ? "bg-surface-800 shadow-sm" : ""
-            }`}
-          >
-            <MaterialCommunityIcons
-              name="arrow-up-circle-outline"
-              size={16}
-              color={
-                activeTab === "income"
-                  ? colors.success[500]
-                  : colors.text.muted
-              }
-            />
-            <Typography
-              className={`text-xs font-semibold ${
-                activeTab === "income"
-                  ? "text-text-primary"
-                  : "text-text-muted"
-              }`}
-            >
-              Ingresos automáticos (
-              {items.filter((i) => i.type === "income").length})
-            </Typography>
-          </Pressable>
-        </View>
+                <View className="flex-1 bg-surface-900 p-2.5 rounded-2xl border border-surface-600/50">
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Gastos automáticos ({activeExpenses.length})
+                  </Typography>
+                  <Typography
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    className="text-sm font-bold text-danger-500 mt-0.5"
+                  >
+                    -{formatCurrency(totalMonthlyExpensesARS)}
+                  </Typography>
+                </View>
+              </View>
+            </Card>
+
+            {/* ── Barra de Hora de Consulta Personal por Usuario ───────── */}
+            <Pressable onPress={openTimeSettingsModal} className="mb-4">
+              <Card className="px-3.5 py-3 flex-row items-center justify-between bg-surface-800 border border-surface-600/70">
+                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
+                  <View className="w-9 h-9 rounded-2xl bg-warning-500/15 items-center justify-center">
+                    <MaterialCommunityIcons
+                      name="clock-alert-outline"
+                      size={18}
+                      color={colors.warning[500]}
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Typography className="text-xs font-bold text-text-primary">
+                      Hora personal de consulta (montos variables)
+                    </Typography>
+                    <Typography variant="caption" muted className="text-[11px]">
+                      Los fijos se aplican solos; los variables preguntan a las{" "}
+                      <Typography className="text-[11px] font-bold text-text-primary">
+                        {reminderTime} hs
+                      </Typography>
+                    </Typography>
+                  </View>
+                </View>
+                <View className="bg-surface-700 px-2.5 py-1.5 rounded-xl flex-row items-center gap-1">
+                  <Typography className="text-xs font-bold text-primary-600">
+                    {reminderTime}
+                  </Typography>
+                  <MaterialCommunityIcons
+                    name="pencil-outline"
+                    size={13}
+                    color={colors.primary[600]}
+                  />
+                </View>
+              </Card>
+            </Pressable>
+
+            {/* ── Pestañas: Gastos Automáticos vs Ingresos Automáticos ──── */}
+            <View className="flex-row bg-surface-700/80 p-1 rounded-2xl mb-4 border border-surface-600/40">
+              <Pressable
+                onPress={() => setActiveTab("expense")}
+                className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1.5 ${
+                  activeTab === "expense" ? "bg-surface-800 shadow-sm" : ""
+                }`}
+              >
+                <MaterialCommunityIcons
+                  name="arrow-down-circle-outline"
+                  size={16}
+                  color={
+                    activeTab === "expense"
+                      ? colors.danger[500]
+                      : colors.text.muted
+                  }
+                />
+                <Typography
+                  className={`text-xs font-semibold ${
+                    activeTab === "expense"
+                      ? "text-text-primary"
+                      : "text-text-muted"
+                  }`}
+                >
+                  Gastos automáticos (
+                  {
+                    items.filter((i) => (i.type || "expense") === "expense")
+                      .length
+                  }
+                  )
+                </Typography>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setActiveTab("income")}
+                className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1.5 ${
+                  activeTab === "income" ? "bg-surface-800 shadow-sm" : ""
+                }`}
+              >
+                <MaterialCommunityIcons
+                  name="arrow-up-circle-outline"
+                  size={16}
+                  color={
+                    activeTab === "income"
+                      ? colors.success[500]
+                      : colors.text.muted
+                  }
+                />
+                <Typography
+                  className={`text-xs font-semibold ${
+                    activeTab === "income"
+                      ? "text-text-primary"
+                      : "text-text-muted"
+                  }`}
+                >
+                  Ingresos automáticos (
+                  {items.filter((i) => i.type === "income").length})
+                </Typography>
+              </Pressable>
+            </View>
+          </>
+        )}
 
         {/* ── Lista de Registros Automáticos ───────────────────────── */}
         {isLoading ? (
@@ -587,9 +633,7 @@ export default function RecurringExpensesScreen() {
         ) : filteredItems.length === 0 ? (
           <Card className="items-center py-10 px-5 gap-3">
             <MaterialCommunityIcons
-              name={
-                activeTab === "income" ? "cash-multiple" : "calendar-sync"
-              }
+              name={activeTab === "income" ? "cash-multiple" : "calendar-sync"}
               size={44}
               color={colors.text.muted}
             />
@@ -637,10 +681,7 @@ export default function RecurringExpensesScreen() {
               );
 
               return (
-                <Pressable
-                  key={item.id}
-                  onPress={() => openEditModal(item)}
-                >
+                <Pressable key={item.id} onPress={() => openEditModal(item)}>
                   <Card
                     variant={isInc ? "income" : "expense"}
                     className={`p-4 gap-3 ${!item.isActive ? "opacity-60" : ""}`}
@@ -680,7 +721,8 @@ export default function RecurringExpensesScreen() {
                               numberOfLines={1}
                               className="font-medium text-text-secondary flex-1"
                             >
-                              {isInc ? "Acredita en:" : "Paga con:"} {accountName}
+                              {isInc ? "Acredita en:" : "Paga con:"}{" "}
+                              {accountName}
                             </Typography>
                           </View>
                         </View>
@@ -818,7 +860,15 @@ export default function RecurringExpensesScreen() {
                       </Pressable>
 
                       <Pressable
-                        onPress={() => deleteMutation.mutate(item.id)}
+                        onPress={() =>
+                          deleteMutation.mutate(item.id, {
+                            onSuccess: () => {
+                              if (focusedItemId === item.id) {
+                                setDismissedItemId(itemId ?? null);
+                              }
+                            },
+                          })
+                        }
                         disabled={deleteMutation.isPending}
                         className="w-9 h-9 rounded-xl bg-danger-500/10 items-center justify-center active:opacity-75"
                       >
@@ -873,8 +923,8 @@ export default function RecurringExpensesScreen() {
               <Typography className="text-xs font-bold text-text-primary">
                 Variable
               </Typography>
-              , el día de su vencimiento a partir de esta hora te preguntaremos si
-              el precio cambió y si deseas registrarlo.
+              , el día de su vencimiento a partir de esta hora te preguntaremos
+              si el precio cambió y si deseas registrarlo.
             </Typography>
 
             <View className="gap-2">
@@ -1001,10 +1051,7 @@ export default function RecurringExpensesScreen() {
                   </Typography>
                   <Typography variant="caption" muted className="text-[11px]">
                     Fijado:{" "}
-                    {formatCurrency(
-                      applyingItem.amount,
-                      applyingItem.currency,
-                    )}
+                    {formatCurrency(applyingItem.amount, applyingItem.currency)}
                   </Typography>
                 </View>
                 <TextInput
@@ -1033,11 +1080,7 @@ export default function RecurringExpensesScreen() {
                     <Typography className="text-xs font-bold text-text-primary">
                       Actualizar valor base futuro
                     </Typography>
-                    <Typography
-                      variant="caption"
-                      muted
-                      className="text-[11px]"
-                    >
+                    <Typography variant="caption" muted className="text-[11px]">
                       Guardar{" "}
                       {formatCurrency(parsedApplyNum, applyingItem.currency)}{" "}
                       como nuevo monto para los próximos meses
@@ -1051,9 +1094,7 @@ export default function RecurringExpensesScreen() {
                     }
                     size={24}
                     color={
-                      updateBaseAmount
-                        ? colors.primary[600]
-                        : colors.text.muted
+                      updateBaseAmount ? colors.primary[600] : colors.text.muted
                     }
                   />
                 </Pressable>
@@ -1282,9 +1323,7 @@ export default function RecurringExpensesScreen() {
                       />
                       <Typography
                         className={`text-xs font-bold ${
-                          !isVariable
-                            ? "text-success-500"
-                            : "text-text-primary"
+                          !isVariable ? "text-success-500" : "text-text-primary"
                         }`}
                       >
                         Monto Fijo
@@ -1317,9 +1356,7 @@ export default function RecurringExpensesScreen() {
                       />
                       <Typography
                         className={`text-xs font-bold ${
-                          isVariable
-                            ? "text-warning-500"
-                            : "text-text-primary"
+                          isVariable ? "text-warning-500" : "text-text-primary"
                         }`}
                       >
                         Monto Variable
@@ -1370,16 +1407,15 @@ export default function RecurringExpensesScreen() {
 
                 <View className="flex-1 gap-1.5">
                   <Typography variant="label">
-                    {itemType === "income"
-                      ? "Fecha de cobro"
-                      : "Fecha de pago"}
+                    {itemType === "income" ? "Fecha de cobro" : "Fecha de pago"}
                   </Typography>
-                  <TextInput
+                  <DatePickerInput
                     value={dueDate}
-                    onChangeText={setDueDate}
-                    placeholder="YYYY-MM-DD o Día"
-                    placeholderTextColor={colors.text.muted}
-                    className="bg-surface-700 text-text-primary px-4 py-3 rounded-2xl font-sans text-base"
+                    onChange={setDueDate}
+                    placeholder="Elegir fecha"
+                    title={
+                      itemType === "income" ? "Fecha de cobro" : "Fecha de pago"
+                    }
                   />
                 </View>
               </View>
@@ -1479,10 +1515,7 @@ export default function RecurringExpensesScreen() {
 
               <View className="gap-1.5">
                 <Typography variant="label">Color</Typography>
-                <ColorPicker
-                  selectedColor={color}
-                  onSelectColor={setColor}
-                />
+                <ColorPicker selectedColor={color} onSelectColor={setColor} />
               </View>
 
               {editingItem && (
@@ -1495,14 +1528,10 @@ export default function RecurringExpensesScreen() {
                   </Typography>
                   <MaterialCommunityIcons
                     name={
-                      isActive
-                        ? "toggle-switch"
-                        : "toggle-switch-off-outline"
+                      isActive ? "toggle-switch" : "toggle-switch-off-outline"
                     }
                     size={32}
-                    color={
-                      isActive ? colors.success[500] : colors.text.muted
-                    }
+                    color={isActive ? colors.success[500] : colors.text.muted}
                   />
                 </Pressable>
               )}

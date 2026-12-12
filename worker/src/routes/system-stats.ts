@@ -34,6 +34,19 @@ export async function handleSystemStats(
       Number(statsRows.meta?.size_after) ||
       (totalAccounts + totalTransactions + totalGoals) * 512 + 32768;
 
+    // Hora actual del servidor en GMT-3 (America/Argentina/Buenos_Aires, sin DST)
+    const nowMs = Date.now();
+    const baDate = new Date(nowMs - 3 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const yyyy = baDate.getUTCFullYear();
+    const mm = pad(baDate.getUTCMonth() + 1);
+    const dd = pad(baDate.getUTCDate());
+    const hh = pad(baDate.getUTCHours());
+    const min = pad(baDate.getUTCMinutes());
+    const ss = pad(baDate.getUTCSeconds());
+    const serverTime = `${yyyy}-${mm}-${dd}T${hh}:${min}:${ss}-03:00`;
+    const serverTimeFormatted = `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`;
+
     return success({
       activeUsers,
       totalAccounts,
@@ -41,6 +54,9 @@ export async function handleSystemStats(
       totalGoals,
       dbSizeBytes,
       dbQuotaBytes: 5 * 1024 * 1024 * 1024, // 5 GB límite gratuito Cloudflare D1
+      serverTime,
+      serverTimeFormatted,
+      serverTimezone: "GMT-3 (Buenos Aires)",
     });
   }
 

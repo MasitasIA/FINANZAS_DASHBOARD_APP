@@ -33,6 +33,7 @@ interface CalendarEvent {
   color?: string;
   icon?: string;
   accountId?: string;
+  recurringId?: string;
   isPaid?: boolean;
 }
 
@@ -226,6 +227,7 @@ export default function CalendarScreen() {
                   ? "check-circle-outline"
                   : r.icon || (isInc ? "cash-plus" : "calendar-sync"),
                 accountId: r.accountId,
+                recurringId: r.id,
                 isPaid: isPaidThisMonth,
               });
             }
@@ -247,6 +249,7 @@ export default function CalendarScreen() {
           amount: r.amount,
           currency: r.currency || "ARS",
           type: isInc ? "income" : "expense",
+          recurringId: r.id,
           color: isPaidThisMonth
             ? "#68615e"
             : r.color || (isInc ? "#17b26a" : "#f04438"),
@@ -839,7 +842,12 @@ export default function CalendarScreen() {
                     <Pressable
                       key={evt.id}
                       onPress={() => {
-                        if (evt.accountId) {
+                        if (evt.recurringId) {
+                          router.push({
+                            pathname: "/recurring",
+                            params: { itemId: evt.recurringId },
+                          });
+                        } else if (evt.accountId) {
                           router.push(`/accounts/${evt.accountId}`);
                         } else {
                           router.push("/recurring");
@@ -969,7 +977,12 @@ export default function CalendarScreen() {
                       <Pressable
                         key={evt.id}
                         onPress={() => {
-                          if (evt.accountId) {
+                          if (evt.recurringId) {
+                            router.push({
+                              pathname: "/recurring",
+                              params: { itemId: evt.recurringId },
+                            });
+                          } else if (evt.accountId) {
                             router.push(`/accounts/${evt.accountId}`);
                           } else {
                             router.push("/recurring");

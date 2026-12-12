@@ -361,6 +361,9 @@ export interface SystemStats {
   totalGoals: number;
   dbSizeBytes: number;
   dbQuotaBytes: number;
+  serverTime?: string;
+  serverTimeFormatted?: string;
+  serverTimezone?: string;
 }
 
 // ─── Gastos Automáticos / Recurrentes ────────────────────────────────────────

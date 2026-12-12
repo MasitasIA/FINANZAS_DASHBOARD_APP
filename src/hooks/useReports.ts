@@ -41,7 +41,7 @@ export function useSystemStats(enabled = true) {
     queryKey: reportKeys.stats(),
     queryFn: () => reportsService.stats(),
     enabled,
-    staleTime: 1000 * 60 * 10, // 10 minutos
+    staleTime: 0,
   });
 }
 

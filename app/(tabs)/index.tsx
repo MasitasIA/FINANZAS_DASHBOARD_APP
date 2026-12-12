@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -65,6 +65,18 @@ function formatBytes(bytes: number): string {
   return `${val < 10 && i > 0 ? val.toFixed(2) : val.toFixed(1)} ${sizes[i]}`;
 }
 
+function formatServerTimeGMT3(ms: number): string {
+  const ba = new Date(ms - 3 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const dd = pad(ba.getUTCDate());
+  const mm = pad(ba.getUTCMonth() + 1);
+  const yyyy = ba.getUTCFullYear();
+  const hh = pad(ba.getUTCHours());
+  const min = pad(ba.getUTCMinutes());
+  const ss = pad(ba.getUTCSeconds());
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`;
+}
+
 export default function DashboardScreen() {
   const { colors } = useAppTheme();
   const toggleSidebar = useThemeStore((s) => s.toggleSidebar);
@@ -106,9 +118,43 @@ export default function DashboardScreen() {
   const [budgetCatId, setBudgetCatId] = useState("");
   const [budgetAmountStr, setBudgetAmountStr] = useState("");
 
-  const { data: statsData, isLoading: loadingStats } =
-    useSystemStats(showInfoModal);
+  const {
+    data: statsData,
+    dataUpdatedAt: statsUpdatedAt,
+    isLoading: loadingStats,
+    refetch: refetchStats,
+  } = useSystemStats(showInfoModal);
   const systemStats = statsData?.data;
+
+  // Reloj en vivo sincronizado con la hora del servidor en GMT-3 (Buenos Aires)
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!showInfoModal) return;
+    refetchStats();
+    const timer = setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [showInfoModal, refetchStats]);
+
+  const liveServerTime = useMemo(() => {
+    if (!systemStats?.serverTime) {
+      return systemStats?.serverTimeFormatted ?? null;
+    }
+    const parsedMs = Date.parse(systemStats.serverTime);
+    if (isNaN(parsedMs)) {
+      return systemStats.serverTimeFormatted ?? null;
+    }
+    const elapsedMs =
+      statsUpdatedAt > 0 ? Math.max(0, nowTick - statsUpdatedAt) : 0;
+    return formatServerTimeGMT3(parsedMs + elapsedMs);
+  }, [
+    systemStats?.serverTime,
+    systemStats?.serverTimeFormatted,
+    statsUpdatedAt,
+    nowTick,
+  ]);
 
   const appName =
     appConfig.expo.name ?? Constants.expoConfig?.name ?? "UNPO: Finanzas";
@@ -620,9 +666,7 @@ export default function DashboardScreen() {
                         muted
                         className="text-[10px] mt-0.5"
                       >
-                        {saved > 0
-                          ? `+${formatAmount(saved, curr)} metas`
-                          : ""}
+                        {saved > 0 ? `+${formatAmount(saved, curr)} metas` : ""}
                         {saved > 0 && debt > 0 ? " • " : ""}
                         {debt > 0 ? `-${formatAmount(debt, curr)} deuda` : ""}
                       </Typography>
@@ -636,472 +680,481 @@ export default function DashboardScreen() {
 
         {/* ── Clasificación de Fondos: Disponible, Reservado, Comprometido ── */}
         {dashboardSections.fundsDistribution && (
-        <View className="mb-6">
-          <View className="flex-row items-center justify-between mb-2">
-            <Typography
-              variant="label"
-              className="text-xs uppercase tracking-wider text-text-secondary"
-            >
-              Distribución de fondos ({fundsClassification.currency})
-            </Typography>
+          <View className="mb-6">
+            <View className="flex-row items-center justify-between mb-2">
+              <Typography
+                variant="label"
+                className="text-xs uppercase tracking-wider text-text-secondary"
+              >
+                Distribución de fondos ({fundsClassification.currency})
+              </Typography>
+            </View>
+            <Card className="p-3 gap-2.5">
+              {/* Disponible */}
+              <View className="flex-row items-center justify-between bg-success-500/10 p-3 rounded-2xl border border-success-500/20">
+                <View className="flex-row items-center gap-3 flex-1 mr-3">
+                  <View className="w-10 h-10 rounded-xl bg-success-500/15 items-center justify-center shrink-0">
+                    <MaterialCommunityIcons
+                      name="check-circle-outline"
+                      size={20}
+                      color="#17b26a"
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Typography className="text-sm font-semibold text-success-500">
+                      Disponible
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      muted
+                      className="text-[11px] mt-0.5"
+                    >
+                      Libre de deudas
+                    </Typography>
+                  </View>
+                </View>
+                <Typography
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="font-bold text-lg text-success-500 text-right shrink-0"
+                >
+                  {formatAmount(
+                    fundsClassification.available,
+                    fundsClassification.currency,
+                  )}
+                </Typography>
+              </View>
+
+              {/* Reservado */}
+              <View className="flex-row items-center justify-between bg-primary-600/10 p-3 rounded-2xl border border-primary-600/20">
+                <View className="flex-row items-center gap-3 flex-1 mr-3">
+                  <View className="w-10 h-10 rounded-xl bg-primary-600/15 items-center justify-center shrink-0">
+                    <MaterialCommunityIcons
+                      name="piggy-bank-outline"
+                      size={20}
+                      color={colors.primary[600]}
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Typography className="text-sm font-semibold text-primary-600">
+                      Reservado
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      muted
+                      className="text-[11px] mt-0.5"
+                    >
+                      En metas activas
+                    </Typography>
+                  </View>
+                </View>
+                <Typography
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="font-bold text-lg text-primary-600 text-right shrink-0"
+                >
+                  {formatAmount(
+                    fundsClassification.reserved,
+                    fundsClassification.currency,
+                  )}
+                </Typography>
+              </View>
+
+              {/* Comprometido */}
+              <View className="flex-row items-center justify-between bg-warning-500/10 p-3 rounded-2xl border border-warning-500/20">
+                <View className="flex-row items-center gap-3 flex-1 mr-3">
+                  <View className="w-10 h-10 rounded-xl bg-warning-500/15 items-center justify-center shrink-0">
+                    <MaterialCommunityIcons
+                      name="clock-alert-outline"
+                      size={20}
+                      color="#f79009"
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Typography className="text-sm font-semibold text-warning-500">
+                      Comprometido
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      muted
+                      className="text-[11px] mt-0.5"
+                    >
+                      Fijos y tarjetas
+                    </Typography>
+                  </View>
+                </View>
+                <Typography
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="font-bold text-lg text-warning-500 text-right shrink-0"
+                >
+                  {formatAmount(
+                    fundsClassification.committed,
+                    fundsClassification.currency,
+                  )}
+                </Typography>
+              </View>
+            </Card>
           </View>
-          <Card className="p-3 gap-2.5">
-            {/* Disponible */}
-            <View className="flex-row items-center justify-between bg-success-500/10 p-3 rounded-2xl border border-success-500/20">
-              <View className="flex-row items-center gap-3 flex-1 mr-3">
-                <View className="w-10 h-10 rounded-xl bg-success-500/15 items-center justify-center shrink-0">
-                  <MaterialCommunityIcons
-                    name="check-circle-outline"
-                    size={20}
-                    color="#17b26a"
-                  />
-                </View>
-                <View className="flex-1">
-                  <Typography className="text-sm font-semibold text-success-500">
-                    Disponible
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    muted
-                    className="text-[11px] mt-0.5"
-                  >
-                    Libre de deudas
-                  </Typography>
-                </View>
-              </View>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="font-bold text-lg text-success-500 text-right shrink-0"
-              >
-                {formatAmount(
-                  fundsClassification.available,
-                  fundsClassification.currency,
-                )}
-              </Typography>
-            </View>
-
-            {/* Reservado */}
-            <View className="flex-row items-center justify-between bg-primary-600/10 p-3 rounded-2xl border border-primary-600/20">
-              <View className="flex-row items-center gap-3 flex-1 mr-3">
-                <View className="w-10 h-10 rounded-xl bg-primary-600/15 items-center justify-center shrink-0">
-                  <MaterialCommunityIcons
-                    name="piggy-bank-outline"
-                    size={20}
-                    color={colors.primary[600]}
-                  />
-                </View>
-                <View className="flex-1">
-                  <Typography className="text-sm font-semibold text-primary-600">
-                    Reservado
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    muted
-                    className="text-[11px] mt-0.5"
-                  >
-                    En metas activas
-                  </Typography>
-                </View>
-              </View>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="font-bold text-lg text-primary-600 text-right shrink-0"
-              >
-                {formatAmount(
-                  fundsClassification.reserved,
-                  fundsClassification.currency,
-                )}
-              </Typography>
-            </View>
-
-            {/* Comprometido */}
-            <View className="flex-row items-center justify-between bg-warning-500/10 p-3 rounded-2xl border border-warning-500/20">
-              <View className="flex-row items-center gap-3 flex-1 mr-3">
-                <View className="w-10 h-10 rounded-xl bg-warning-500/15 items-center justify-center shrink-0">
-                  <MaterialCommunityIcons
-                    name="clock-alert-outline"
-                    size={20}
-                    color="#f79009"
-                  />
-                </View>
-                <View className="flex-1">
-                  <Typography className="text-sm font-semibold text-warning-500">
-                    Comprometido
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    muted
-                    className="text-[11px] mt-0.5"
-                  >
-                    Fijos y tarjetas
-                  </Typography>
-                </View>
-              </View>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="font-bold text-lg text-warning-500 text-right shrink-0"
-              >
-                {formatAmount(
-                  fundsClassification.committed,
-                  fundsClassification.currency,
-                )}
-              </Typography>
-            </View>
-          </Card>
-        </View>
         )}
 
         {/* ── Presupuestos Mensuales por Categoría ───────────── */}
         {dashboardSections.budgets && (
-        <View className="mb-6 gap-3">
-          <View className="flex-row items-center justify-between mb-1">
-            <View className="flex-row items-center gap-2">
-              <Typography variant="h2">Presupuestos del mes</Typography>
+          <View className="mb-6 gap-3">
+            <View className="flex-row items-center justify-between mb-1">
+              <View className="flex-row items-center gap-2">
+                <Typography variant="h2">Presupuestos del mes</Typography>
+              </View>
+              <Typography
+                variant="caption"
+                className="text-primary-600 font-semibold"
+                onPress={() => handleOpenSetBudget()}
+              >
+                + Configurar
+              </Typography>
             </View>
-            <Typography
-              variant="caption"
-              className="text-primary-600 font-semibold"
-              onPress={() => handleOpenSetBudget()}
-            >
-              + Configurar
-            </Typography>
-          </View>
 
-          {loadingBudgets ? (
-            <ActivityIndicator color={colors.primary[500]} />
-          ) : budgets.length === 0 ? (
-            <Pressable onPress={() => handleOpenSetBudget()}>
-              <Card className="flex-row items-center justify-between p-3.5">
-                <View className="flex-row items-center gap-3 flex-1 mr-2">
-                  <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
-                    <MaterialCommunityIcons
-                      name="chart-pie"
-                      size={18}
-                      color={colors.primary[600]}
-                    />
-                  </View>
-                  <View className="flex-1">
-                    <Typography className="font-semibold text-sm text-text-primary">
-                      Fija límites de gasto mensual
-                    </Typography>
-                    <Typography variant="caption" muted>
-                      Recibe alertas al 80% y 100% de tu presupuesto
-                    </Typography>
-                  </View>
-                </View>
-                <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={20}
-                  color={colors.text.muted}
-                />
-              </Card>
-            </Pressable>
-          ) : (
-            budgets.map((b) => {
-              const spent = b.spentAmount ?? 0;
-              const limitAmount = b.amount;
-              const pct =
-                b.percentage ??
-                (limitAmount > 0 ? Math.round((spent / limitAmount) * 100) : 0);
-              const isDanger = pct >= 100;
-              const isWarning = pct >= 80 && pct < 100;
-
-              return (
-                <Pressable
-                  key={b.id}
-                  onPress={() => handleOpenSetBudget(b.categoryId, b.amount)}
-                >
-                  <Card className="gap-2.5 p-3.5">
-                    <View className="flex-row items-center justify-between">
-                      <View className="flex-row items-center gap-2.5 flex-1 pr-2">
-                        <View
-                          className="w-8 h-8 rounded-xl items-center justify-center"
-                          style={{
-                            backgroundColor: `${b.categoryColor || colors.primary[500]}20`,
-                          }}
-                        >
-                          <MaterialCommunityIcons
-                            name={
-                              (b.categoryIcon as keyof typeof MaterialCommunityIcons.glyphMap) ||
-                              "tag"
-                            }
-                            size={16}
-                            color={b.categoryColor || colors.primary[500]}
-                          />
-                        </View>
-                        <Typography
-                          className="font-semibold text-sm text-text-primary flex-1"
-                          numberOfLines={1}
-                        >
-                          {b.categoryName || "Categoría"}
-                        </Typography>
-                      </View>
-
-                      <View
-                        className={`px-2 py-0.5 rounded-full ${
-                          isDanger
-                            ? "bg-danger-500/15"
-                            : isWarning
-                              ? "bg-warning-500/15"
-                              : "bg-success-500/15"
-                        }`}
-                      >
-                        <Typography
-                          className={`text-xs font-bold ${
-                            isDanger
-                              ? "text-danger-500"
-                              : isWarning
-                                ? "text-warning-500"
-                                : "text-success-500"
-                          }`}
-                        >
-                          {pct}%
-                        </Typography>
-                      </View>
-                    </View>
-
-                    {/* Barra de progreso */}
-                    <View className="h-2 bg-surface-700 rounded-full overflow-hidden">
-                      <View
-                        className={`h-full rounded-full ${
-                          isDanger
-                            ? "bg-danger-500"
-                            : isWarning
-                              ? "bg-warning-500"
-                              : "bg-success-500"
-                        }`}
-                        style={{ width: `${Math.min(100, pct)}%` }}
+            {loadingBudgets ? (
+              <ActivityIndicator color={colors.primary[500]} />
+            ) : budgets.length === 0 ? (
+              <Pressable onPress={() => handleOpenSetBudget()}>
+                <Card className="flex-row items-center justify-between p-3.5">
+                  <View className="flex-row items-center gap-3 flex-1 mr-2">
+                    <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
+                      <MaterialCommunityIcons
+                        name="chart-pie"
+                        size={18}
+                        color={colors.primary[600]}
                       />
                     </View>
-
-                    <View className="flex-row justify-between">
-                      <Typography
-                        variant="caption"
-                        muted
-                        className="text-[11px]"
-                      >
-                        Gastado: {formatCurrency(spent, b.currency)}
+                    <View className="flex-1">
+                      <Typography className="font-semibold text-sm text-text-primary">
+                        Fija límites de gasto mensual
                       </Typography>
-                      <Typography
-                        variant="caption"
-                        muted
-                        className="text-[11px] font-semibold text-text-primary"
-                      >
-                        Límite: {formatCurrency(limitAmount, b.currency)}
+                      <Typography variant="caption" muted>
+                        Recibe alertas al 80% y 100% de tu presupuesto
                       </Typography>
                     </View>
-                  </Card>
-                </Pressable>
-              );
-            })
-          )}
-        </View>
+                  </View>
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={20}
+                    color={colors.text.muted}
+                  />
+                </Card>
+              </Pressable>
+            ) : (
+              budgets.map((b) => {
+                const spent = b.spentAmount ?? 0;
+                const limitAmount = b.amount;
+                const pct =
+                  b.percentage ??
+                  (limitAmount > 0
+                    ? Math.round((spent / limitAmount) * 100)
+                    : 0);
+                const isDanger = pct >= 100;
+                const isWarning = pct >= 80 && pct < 100;
+
+                return (
+                  <Pressable
+                    key={b.id}
+                    onPress={() => handleOpenSetBudget(b.categoryId, b.amount)}
+                  >
+                    <Card className="gap-2.5 p-3.5">
+                      <View className="flex-row items-center justify-between">
+                        <View className="flex-row items-center gap-2.5 flex-1 pr-2">
+                          <View
+                            className="w-8 h-8 rounded-xl items-center justify-center"
+                            style={{
+                              backgroundColor: `${b.categoryColor || colors.primary[500]}20`,
+                            }}
+                          >
+                            <MaterialCommunityIcons
+                              name={
+                                (b.categoryIcon as keyof typeof MaterialCommunityIcons.glyphMap) ||
+                                "tag"
+                              }
+                              size={16}
+                              color={b.categoryColor || colors.primary[500]}
+                            />
+                          </View>
+                          <Typography
+                            className="font-semibold text-sm text-text-primary flex-1"
+                            numberOfLines={1}
+                          >
+                            {b.categoryName || "Categoría"}
+                          </Typography>
+                        </View>
+
+                        <View
+                          className={`px-2 py-0.5 rounded-full ${
+                            isDanger
+                              ? "bg-danger-500/15"
+                              : isWarning
+                                ? "bg-warning-500/15"
+                                : "bg-success-500/15"
+                          }`}
+                        >
+                          <Typography
+                            className={`text-xs font-bold ${
+                              isDanger
+                                ? "text-danger-500"
+                                : isWarning
+                                  ? "text-warning-500"
+                                  : "text-success-500"
+                            }`}
+                          >
+                            {pct}%
+                          </Typography>
+                        </View>
+                      </View>
+
+                      {/* Barra de progreso */}
+                      <View className="h-2 bg-surface-700 rounded-full overflow-hidden">
+                        <View
+                          className={`h-full rounded-full ${
+                            isDanger
+                              ? "bg-danger-500"
+                              : isWarning
+                                ? "bg-warning-500"
+                                : "bg-success-500"
+                          }`}
+                          style={{ width: `${Math.min(100, pct)}%` }}
+                        />
+                      </View>
+
+                      <View className="flex-row justify-between">
+                        <Typography
+                          variant="caption"
+                          muted
+                          className="text-[11px]"
+                        >
+                          Gastado: {formatCurrency(spent, b.currency)}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          muted
+                          className="text-[11px] font-semibold text-text-primary"
+                        >
+                          Límite: {formatCurrency(limitAmount, b.currency)}
+                        </Typography>
+                      </View>
+                    </Card>
+                  </Pressable>
+                );
+              })
+            )}
+          </View>
         )}
 
         {/* ── Cuentas ────────────────────────────────────────── */}
         {dashboardSections.accounts && (
-        <View className="mb-6 gap-3">
-          <View className="flex-row items-center justify-between mb-1">
-            <Typography variant="h2">Cuentas</Typography>
-            <Typography
-              variant="caption"
-              className="text-primary-600 font-semibold"
-              onPress={() => router.navigate("/accounts" as any)}
-            >
-              Ver todas
-            </Typography>
-          </View>
+          <View className="mb-6 gap-3">
+            <View className="flex-row items-center justify-between mb-1">
+              <Typography variant="h2">Cuentas</Typography>
+              <Typography
+                variant="caption"
+                className="text-primary-600 font-semibold"
+                onPress={() => router.navigate("/accounts" as any)}
+              >
+                Ver todas
+              </Typography>
+            </View>
 
-          {loadingAccounts ? (
-            <ActivityIndicator color={colors.primary[500]} />
-          ) : sortedAccounts.length === 0 ? (
-            <Typography variant="caption" muted>
-              Aún no tienes cuentas. ¡Agrega una!
-            </Typography>
-          ) : (
-            sortedAccounts
-              .slice(0, 5)
-              .map((account) => (
-                <AccountCard
-                  key={account.id}
-                  account={account}
-                  onPress={() => router.push(`/accounts/${account.id}`)}
-                />
-              ))
-          )}
-        </View>
+            {loadingAccounts ? (
+              <ActivityIndicator color={colors.primary[500]} />
+            ) : sortedAccounts.length === 0 ? (
+              <Typography variant="caption" muted>
+                Aún no tienes cuentas. ¡Agrega una!
+              </Typography>
+            ) : (
+              sortedAccounts
+                .slice(0, 5)
+                .map((account) => (
+                  <AccountCard
+                    key={account.id}
+                    account={account}
+                    onPress={() => router.push(`/accounts/${account.id}`)}
+                  />
+                ))
+            )}
+          </View>
         )}
 
         {/* ── Metas ──────────────────────────────────────────── */}
         {dashboardSections.goals && (
-        <View className="gap-3">
-          <View className="flex-row items-center justify-between mb-1">
-            <Typography variant="h2">Metas activas</Typography>
-            <Typography
-              variant="caption"
-              className="text-primary-600 font-semibold"
-              onPress={() => router.navigate("/goals" as any)}
-            >
-              Ver todas
-            </Typography>
-          </View>
+          <View className="gap-3">
+            <View className="flex-row items-center justify-between mb-1">
+              <Typography variant="h2">Metas activas</Typography>
+              <Typography
+                variant="caption"
+                className="text-primary-600 font-semibold"
+                onPress={() => router.navigate("/goals" as any)}
+              >
+                Ver todas
+              </Typography>
+            </View>
 
-          {loadingGoals ? (
-            <ActivityIndicator color={colors.primary[500]} />
-          ) : sortedActiveGoals.length === 0 ? (
-            <Typography variant="caption" muted>
-              No hay metas activas.
-            </Typography>
-          ) : (
-            sortedActiveGoals
-              .slice(0, 3)
-              .map((goal) => (
-                <GoalCard
-                  key={goal.id}
-                  goal={goal}
-                  onPress={() => router.push(`/goals/${goal.id}`)}
-                />
-              ))
-          )}
-        </View>
+            {loadingGoals ? (
+              <ActivityIndicator color={colors.primary[500]} />
+            ) : sortedActiveGoals.length === 0 ? (
+              <Typography variant="caption" muted>
+                No hay metas activas.
+              </Typography>
+            ) : (
+              sortedActiveGoals
+                .slice(0, 3)
+                .map((goal) => (
+                  <GoalCard
+                    key={goal.id}
+                    goal={goal}
+                    onPress={() => router.push(`/goals/${goal.id}`)}
+                  />
+                ))
+            )}
+          </View>
         )}
 
         {/* ── Gastos e Ingresos Automáticos ──────────────────── */}
         {dashboardSections.recurring && (
-        <View className="mt-6 gap-3">
-          <View className="flex-row items-center justify-between mb-1">
-            <View className="flex-row items-center gap-2">
-              <Typography variant="h2">Automáticos</Typography>
+          <View className="mt-6 gap-3">
+            <View className="flex-row items-center justify-between mb-1">
+              <View className="flex-row items-center gap-2">
+                <Typography variant="h2">Automáticos</Typography>
+              </View>
+              <Typography
+                variant="caption"
+                className="text-primary-600 font-semibold"
+                onPress={() => router.push("/recurring")}
+              >
+                Gestionar
+              </Typography>
             </View>
-            <Typography
-              variant="caption"
-              className="text-primary-600 font-semibold"
-              onPress={() => router.push("/recurring")}
-            >
-              Gestionar
-            </Typography>
-          </View>
 
-          {loadingRecurring ? (
-            <ActivityIndicator color={colors.primary[500]} />
-          ) : recurringExpenses.filter((r) => r.isActive).length === 0 ? (
-            <Pressable onPress={() => router.push("/recurring")}>
-              <Card className="flex-row items-center justify-between p-3.5">
-                <View className="flex-row items-center gap-3 flex-1 mr-2">
-                  <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
-                    <MaterialCommunityIcons
-                      name="calendar-sync"
-                      size={18}
-                      color={colors.primary[600]}
-                    />
+            {loadingRecurring ? (
+              <ActivityIndicator color={colors.primary[500]} />
+            ) : recurringExpenses.filter((r) => r.isActive).length === 0 ? (
+              <Pressable onPress={() => router.push("/recurring")}>
+                <Card className="flex-row items-center justify-between p-3.5">
+                  <View className="flex-row items-center gap-3 flex-1 mr-2">
+                    <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
+                      <MaterialCommunityIcons
+                        name="calendar-sync"
+                        size={18}
+                        color={colors.primary[600]}
+                      />
+                    </View>
+                    <View className="flex-1">
+                      <Typography className="font-semibold text-sm text-text-primary">
+                        Configura tus gastos e ingresos fijos
+                      </Typography>
+                      <Typography variant="caption" muted>
+                        Guarda fecha, monto estimado, nombre y cuenta vinculada
+                      </Typography>
+                    </View>
                   </View>
-                  <View className="flex-1">
-                    <Typography className="font-semibold text-sm text-text-primary">
-                      Configura tus gastos e ingresos fijos
-                    </Typography>
-                    <Typography variant="caption" muted>
-                      Guarda fecha, monto estimado, nombre y cuenta vinculada
-                    </Typography>
-                  </View>
-                </View>
-                <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={20}
-                  color={colors.text.muted}
-                />
-              </Card>
-            </Pressable>
-          ) : (
-            <>
-              {recurringExpenses
-                .filter((r) => r.isActive)
-                .map((item) => {
-                  const linkedAcc = accounts.find(
-                    (a) => a.id === item.accountId,
-                  );
-                  const accName =
-                    linkedAcc?.name ?? item.accountName ?? "Cuenta";
-                  const accColor =
-                    linkedAcc?.color ??
-                    item.accountColor ??
-                    colors.primary[500];
-                  const isIncome = (item.type ?? "expense") === "income";
-                  return (
-                    <Pressable
-                      key={item.id}
-                      onPress={() => router.push("/recurring")}
-                    >
-                      <Card
-                        variant={isIncome ? "income" : "expense"}
-                        className="flex-row items-center justify-between p-3.5"
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={20}
+                    color={colors.text.muted}
+                  />
+                </Card>
+              </Pressable>
+            ) : (
+              <>
+                {recurringExpenses
+                  .filter((r) => r.isActive)
+                  .map((item) => {
+                    const linkedAcc = accounts.find(
+                      (a) => a.id === item.accountId,
+                    );
+                    const accName =
+                      linkedAcc?.name ?? item.accountName ?? "Cuenta";
+                    const accColor =
+                      linkedAcc?.color ??
+                      item.accountColor ??
+                      colors.primary[500];
+                    const isIncome = (item.type ?? "expense") === "income";
+                    return (
+                      <Pressable
+                        key={item.id}
+                        onPress={() =>
+                          router.push({
+                            pathname: "/recurring",
+                            params: { itemId: item.id },
+                          })
+                        }
                       >
-                        <View className="flex-row items-center gap-3 flex-1 mr-3">
-                          <View
-                            className="w-10 h-10 rounded-2xl items-center justify-center shrink-0"
-                            style={{ backgroundColor: `${item.color}20` }}
-                          >
-                            <MaterialCommunityIcons
-                              name={
-                                (item.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
-                                (isIncome ? "cash-plus" : "calendar-sync")
-                              }
-                              size={20}
-                              color={item.color || colors.primary[500]}
-                            />
-                          </View>
-                          <View className="flex-1 gap-0.5">
-                            <Typography
-                              numberOfLines={1}
-                              className="font-semibold text-sm text-text-primary"
+                        <Card
+                          variant={isIncome ? "income" : "expense"}
+                          className="flex-row items-center justify-between p-3.5"
+                        >
+                          <View className="flex-row items-center gap-3 flex-1 mr-3">
+                            <View
+                              className="w-10 h-10 rounded-2xl items-center justify-center shrink-0"
+                              style={{ backgroundColor: `${item.color}20` }}
                             >
-                              {item.name}
-                            </Typography>
-                            <View className="flex-row items-center gap-1.5">
-                              <View
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: accColor }}
+                              <MaterialCommunityIcons
+                                name={
+                                  (item.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
+                                  (isIncome ? "cash-plus" : "calendar-sync")
+                                }
+                                size={20}
+                                color={item.color || colors.primary[500]}
                               />
+                            </View>
+                            <View className="flex-1 gap-0.5">
                               <Typography
-                                variant="caption"
-                                muted
                                 numberOfLines={1}
-                                className="flex-1"
+                                className="font-semibold text-sm text-text-primary"
                               >
-                                {accName}
+                                {item.name}
                               </Typography>
+                              <View className="flex-row items-center gap-1.5">
+                                <View
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: accColor }}
+                                />
+                                <Typography
+                                  variant="caption"
+                                  muted
+                                  numberOfLines={1}
+                                  className="flex-1"
+                                >
+                                  {accName}
+                                </Typography>
+                              </View>
                             </View>
                           </View>
-                        </View>
 
-                        <View className="items-end shrink-0">
-                          <Typography
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            className={`font-bold text-sm ${
-                              isIncome ? "text-success-500" : "text-danger-500"
-                            }`}
-                          >
-                            {isIncome ? "+" : "-"}
-                            {formatCurrency(item.amount, item.currency)}
-                          </Typography>
-                          <Typography
-                            variant="caption"
-                            muted
-                            className="text-[11px] mt-0.5"
-                          >
-                            Día {item.dueDay} ({item.dueDate})
-                          </Typography>
-                        </View>
-                      </Card>
-                    </Pressable>
-                  );
-                })}
-            </>
-          )}
-        </View>
+                          <View className="items-end shrink-0">
+                            <Typography
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              className={`font-bold text-sm ${
+                                isIncome
+                                  ? "text-success-500"
+                                  : "text-danger-500"
+                              }`}
+                            >
+                              {isIncome ? "+" : "-"}
+                              {formatCurrency(item.amount, item.currency)}
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              muted
+                              className="text-[11px] mt-0.5"
+                            >
+                              Día {item.dueDay} ({item.dueDate})
+                            </Typography>
+                          </View>
+                        </Card>
+                      </Pressable>
+                    );
+                  })}
+              </>
+            )}
+          </View>
         )}
 
         {/* ── Pie sutil: Información de la app ───────────────── */}
@@ -1209,6 +1262,38 @@ export default function DashboardScreen() {
               <View className="gap-3">
                 {/* Apariencia: modo oscuro por usuario */}
                 <ThemeToggle />
+
+                {/* Tarjeta: Hora actual del servidor (GMT-3 Buenos Aires) */}
+                <View className="flex-row items-center justify-between bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60">
+                  <View className="flex-row items-center gap-2.5 flex-1 mr-2">
+                    <MaterialCommunityIcons
+                      name="clock-outline"
+                      size={18}
+                      color={colors.primary[600]}
+                    />
+                    <View className="flex-1">
+                      <Typography
+                        variant="body"
+                        className="text-sm font-medium"
+                      >
+                        Hora del servidor
+                      </Typography>
+                      <Typography
+                        variant="caption"
+                        muted
+                        className="text-[11px]"
+                      >
+                        {systemStats?.serverTimezone ?? "GMT-3 (Buenos Aires)"}
+                      </Typography>
+                    </View>
+                  </View>
+                  <Typography
+                    variant="caption"
+                    className="font-bold text-text-primary text-xs"
+                  >
+                    {liveServerTime ?? systemStats?.serverTimeFormatted ?? "—"}
+                  </Typography>
+                </View>
 
                 {/* Tarjeta: Usuarios activos */}
                 <View className="flex-row items-center justify-between bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60">
@@ -1319,7 +1404,9 @@ export default function DashboardScreen() {
                         color={colors.success[500]}
                       />
                       <Typography className="text-xs font-semibold text-text-primary">
-                        {backupLoading === "csv" ? "Exportando..." : "CSV (Excel)"}
+                        {backupLoading === "csv"
+                          ? "Exportando..."
+                          : "CSV (Excel)"}
                       </Typography>
                     </Pressable>
 
@@ -1334,7 +1421,9 @@ export default function DashboardScreen() {
                         color={colors.primary[500]}
                       />
                       <Typography className="text-xs font-semibold text-text-primary">
-                        {backupLoading === "json" ? "Generando..." : "Backup JSON"}
+                        {backupLoading === "json"
+                          ? "Generando..."
+                          : "Backup JSON"}
                       </Typography>
                     </Pressable>
                   </View>
