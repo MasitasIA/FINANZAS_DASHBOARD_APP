@@ -5,11 +5,10 @@ import {
   sanitizeColor,
   sanitizeIcon,
   sanitizeCurrency,
-  sanitizeAmount,
+  resolveCentsAndAmount,
   parseSafeJsonBody,
 } from "../lib/sanitize";
 import {
-  verifyAccountOwnership,
   verifyAccountWriteAccess,
   logSharedAudit,
 } from "../lib/rls";
@@ -88,13 +87,26 @@ export async function handleAccounts(
     ];
     const type = validTypes.includes(body.type) ? body.type : "checking";
     const currency = sanitizeCurrency(body.currency);
-    const balance = sanitizeAmount(body.balance ?? 0, true, true) ?? 0;
+    const resolvedBalance =
+      resolveCentsAndAmount(body.balance ?? 0, body.balanceCents, true, true) ?? {
+        cents: 0,
+        amount: 0,
+      };
+    const balance = resolvedBalance.amount;
+    const balanceCents = resolvedBalance.cents;
     const color = sanitizeColor(body.color, "#e23d28");
     const icon = sanitizeIcon(body.icon, "wallet");
-    const creditLimit =
-      body.creditLimit != null
-        ? sanitizeAmount(body.creditLimit, true, false)
+    const resolvedLimit =
+      body.creditLimit != null || body.creditLimitCents != null
+        ? resolveCentsAndAmount(
+            body.creditLimit,
+            body.creditLimitCents,
+            true,
+            false,
+          )
         : null;
+    const creditLimit = resolvedLimit ? resolvedLimit.amount : null;
+    const creditLimitCents = resolvedLimit ? resolvedLimit.cents : null;
     const closingDay =
       body.closingDay != null
         ? Math.min(31, Math.max(1, Math.trunc(Number(body.closingDay))))
@@ -106,16 +118,6 @@ export async function handleAccounts(
 
     // ID siempre generado por el servidor (evita colisiones o inyección de ID)
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-    const balanceCents =
-      body.balanceCents != null
-        ? Math.round(Number(body.balanceCents))
-        : Math.round(balance * 100);
-    const creditLimitCents =
-      creditLimit !== null
-        ? body.creditLimitCents != null
-          ? Math.round(Number(body.creditLimitCents))
-          : Math.round(creditLimit * 100)
-        : null;
 
     await env.DB.prepare(
       `INSERT INTO accounts (id, user_id, name, type, currency, balance, balance_cents, color, icon, credit_limit, credit_limit_cents, closing_day, due_day)
@@ -228,25 +230,32 @@ export async function handleAccounts(
       fields.push("icon = ?");
       values.push(sanitizeIcon(body.icon));
     }
-    if (body.balance !== undefined) {
-      const sanitizedBalance =
-        body.balance != null ? sanitizeAmount(body.balance, true, true) : 0;
+    if (body.balance !== undefined || body.balanceCents !== undefined) {
+      const resolved = resolveCentsAndAmount(
+        body.balance,
+        body.balanceCents,
+        true,
+        true,
+      );
+      if (!resolved) return error("Saldo inválido", 400);
       fields.push("balance = ?", "balance_cents = ?");
-      values.push(
-        sanitizedBalance,
-        sanitizedBalance !== null ? Math.round(sanitizedBalance * 100) : 0,
-      );
+      values.push(resolved.amount, resolved.cents);
     }
-    if (body.creditLimit !== undefined) {
-      const sanitizedLimit =
-        body.creditLimit != null
-          ? sanitizeAmount(body.creditLimit, true, false)
-          : null;
-      fields.push("credit_limit = ?", "credit_limit_cents = ?");
-      values.push(
-        sanitizedLimit,
-        sanitizedLimit !== null ? Math.round(sanitizedLimit * 100) : null,
-      );
+    if (body.creditLimit !== undefined || body.creditLimitCents !== undefined) {
+      if (body.creditLimit === null && body.creditLimitCents == null) {
+        fields.push("credit_limit = ?", "credit_limit_cents = ?");
+        values.push(null, null);
+      } else {
+        const resolved = resolveCentsAndAmount(
+          body.creditLimit,
+          body.creditLimitCents,
+          true,
+          false,
+        );
+        if (!resolved) return error("Límite de crédito inválido", 400);
+        fields.push("credit_limit = ?", "credit_limit_cents = ?");
+        values.push(resolved.amount, resolved.cents);
+      }
     }
     if (body.closingDay !== undefined) {
       fields.push("closing_day = ?");
@@ -313,12 +322,33 @@ export async function handleAccounts(
       .first();
     if (!owned) return error("Cuenta no encontrada o no eres el propietario", 404);
 
-    // [P0-03] Desvincular to_account_id y goal_id antes de eliminar la cuenta para que ON DELETE CASCADE
-    // en transactions no revierta retroactivamente transferencias en otras cuentas ni vacíe metas de ahorro.
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE transactions SET to_account_id = NULL, goal_id = NULL WHERE account_id = ?",
-      ).bind(id),
+    // Snapshot de saldos de cuentas destino y metas vinculadas a transacciones de esta cuenta
+    // para restaurarlos atómicamente tras ON DELETE CASCADE (evita que los triggers reviertan
+    // transferencias en otras cuentas o vacíen metas de ahorro al eliminar una cuenta).
+    const affectedDestAccounts = (
+      await env.DB.prepare(
+        `SELECT DISTINCT a.id, a.balance_cents
+         FROM transactions t
+         JOIN accounts a ON a.id = t.to_account_id
+         WHERE t.account_id = ? AND t.type = 'transfer' AND t.to_account_id IS NOT NULL AND t.to_account_id != ?`,
+      )
+        .bind(id, id)
+        .all()
+    ).results as any[];
+
+    const affectedGoals = (
+      await env.DB.prepare(
+        `SELECT DISTINCT g.id, g.current_amount_cents, g.status
+         FROM transactions t
+         JOIN savings_goals g ON g.id = t.goal_id
+         WHERE t.account_id = ? AND t.goal_id IS NOT NULL`,
+      )
+        .bind(id)
+        .all()
+    ).results as any[];
+
+    const batchStmts: any[] = [
+      // Desvincular transferencias entrantes hacia esta cuenta (solo toca esta cuenta que se elimina)
       env.DB.prepare(
         "UPDATE transactions SET to_account_id = NULL WHERE to_account_id = ?",
       ).bind(id),
@@ -334,7 +364,32 @@ export async function handleAccounts(
       env.DB.prepare(
         "DELETE FROM accounts WHERE id = ? AND user_id = ?",
       ).bind(id, userId),
-    ]);
+    ];
+
+    // Restaurar exactamente los saldos previos de cuentas destino y metas afectadas por el CASCADE
+    for (const dest of affectedDestAccounts) {
+      const preservedCents = Math.round(Number(dest.balance_cents || 0));
+      batchStmts.push(
+        env.DB.prepare(
+          "UPDATE accounts SET balance_cents = ?, balance = ?, updated_at = datetime('now') WHERE id = ?",
+        ).bind(preservedCents, preservedCents / 100, String(dest.id)),
+      );
+    }
+    for (const g of affectedGoals) {
+      const preservedCents = Math.round(Number(g.current_amount_cents || 0));
+      batchStmts.push(
+        env.DB.prepare(
+          "UPDATE savings_goals SET current_amount_cents = ?, current_amount = ?, status = ?, updated_at = datetime('now') WHERE id = ?",
+        ).bind(
+          preservedCents,
+          preservedCents / 100,
+          String(g.status || "active"),
+          String(g.id),
+        ),
+      );
+    }
+
+    await env.DB.batch(batchStmts);
     return success(null);
   }
 

@@ -33,6 +33,14 @@ interface SidebarItem {
 
 const EXTRA_NAV_ITEMS: SidebarItem[] = [
   {
+    id: "networth",
+    label: "Patrimonio e Inversiones",
+    subtitle: "Activos, pasivos, inversiones y evolución",
+    icon: "chart-areaspline",
+    route: "/networth",
+    badge: "Nuevo",
+  },
+  {
     id: "activity",
     label: "Última Actividad",
     subtitle: "Historial completo de movimientos",

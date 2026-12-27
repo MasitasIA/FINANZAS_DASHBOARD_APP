@@ -6,7 +6,11 @@ import {
   sanitizeDate,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership, verifyAccountWriteAccess } from "../lib/rls";
+import {
+  verifyAccountOwnership,
+  verifyAccountWriteAccess,
+  verifyCategoryAccess,
+} from "../lib/rls";
 import {
   toCamelCaseInstallment,
   splitInstallmentsCents,
@@ -126,34 +130,41 @@ export async function processDueInstallments(
       const cuotaCents = schedule[k - 1] ?? Math.round(totalCents / count);
       const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
-      await db
-        .prepare(
-          `INSERT INTO transactions (
-             id, user_id, author_name, account_id, category_id, type,
-             amount, amount_cents, currency, description, date,
-             installment_id, installment_number, installments_total, idempotency_key
-           ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          txId,
-          planUserId,
-          authorName,
-          accountId,
-          categoryId,
-          cuotaCents / 100,
-          cuotaCents,
-          currency,
-          `${plan.description} (Cuota ${k}/${count})`,
-          dueDateK,
-          planId,
-          k,
-          count,
-          idempotencyKey,
-        )
-        .run();
+      try {
+        await db
+          .prepare(
+            `INSERT INTO transactions (
+               id, user_id, author_name, account_id, category_id, type,
+               amount, amount_cents, currency, description, date,
+               installment_id, installment_number, installments_total, idempotency_key
+             ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            txId,
+            planUserId,
+            authorName,
+            accountId,
+            categoryId,
+            cuotaCents / 100,
+            cuotaCents,
+            currency,
+            `${plan.description} (Cuota ${k}/${count})`,
+            dueDateK,
+            planId,
+            k,
+            count,
+            idempotencyKey,
+          )
+          .run();
+        generatedCount++;
+      } catch (err: any) {
+        if (!String(err?.message || "").includes("UNIQUE")) {
+          console.error("[processDueInstallments error]", planId, k, err);
+          continue;
+        }
+      }
 
       existingNums.add(k);
-      generatedCount++;
     }
 
     if (existingNums.size >= count) {
@@ -260,12 +271,8 @@ export async function handleInstallments(
     const installmentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const rawCatId = sanitizeIdentifier(body.categoryId) || "cat-other-exp";
-    const catRow = await env.DB.prepare(
-      "SELECT id FROM categories WHERE id = ?",
-    )
-      .bind(rawCatId)
-      .first();
-    const categoryId = catRow ? String(catRow.id) : "cat-other-exp";
+    const validCat = await verifyCategoryAccess(env.DB, rawCatId, userId);
+    const categoryId = validCat ? rawCatId : "cat-other-exp";
 
     // 1. Insertar primera cuota en transactions PRIMERO (para cumplir FK de credit_card_installments.transaction_id -> transactions.id)
     // 2. Insertar plan de cuotas en credit_card_installments referenciando txId
@@ -458,6 +465,7 @@ export async function handleInstallments(
 
     const statements: any[] = [];
 
+    const planOwnerUserId = String(plan.user_id || userId);
     for (const k of selectedNums) {
       const cuotaCents = schedule[k - 1] ?? Math.round(totalCents / count);
       const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
@@ -470,7 +478,7 @@ export async function handleInstallments(
            ) VALUES (?, ?, ?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           txId,
-          userId,
+          planOwnerUserId,
           authorName,
           accountId,
           categoryId,
@@ -494,14 +502,17 @@ export async function handleInstallments(
     if (fromAccountId && fromAccount) {
       const payTxId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
       const fromCurrency = String(fromAccount.currency || cardCurrency);
-      const parsedFromAmount =
-        fromCurrency !== cardCurrency && body.fromAmount != null
-          ? sanitizeAmount(body.fromAmount, false, false)
-          : null;
-      const debitCents =
-        parsedFromAmount != null
-          ? Math.round(parsedFromAmount * 100)
-          : totalPrepayCents;
+      let debitCents = totalPrepayCents;
+      if (fromCurrency !== cardCurrency) {
+        const parsedFromAmount = sanitizeAmount(body.fromAmount, false, false);
+        if (parsedFromAmount === null || parsedFromAmount <= 0) {
+          return error(
+            `Debes indicar el importe en ${fromCurrency} (fromAmount) para adelantar cuotas en ${cardCurrency}`,
+            400,
+          );
+        }
+        debitCents = Math.round((parsedFromAmount + Number.EPSILON) * 100);
+      }
 
       const cuotasLabel =
         selectedNums.length === 1
@@ -513,8 +524,8 @@ export async function handleInstallments(
           `INSERT INTO transactions (
              id, user_id, author_name, account_id, to_account_id,
              category_id, type, amount, amount_cents, to_amount, to_amount_cents,
-             currency, description, note, date
-           ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)`,
+             currency, description, note, date, idempotency_key
+           ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           payTxId,
           userId,
@@ -529,6 +540,7 @@ export async function handleInstallments(
           `Pago adelantado: ${plan.description}`,
           customNote || `Adelanto ${cuotasLabel}`,
           prepayDate,
+          `prepay-${id}-${selectedNums[0]}-${selectedNums[selectedNums.length - 1]}`,
         ),
       );
     }

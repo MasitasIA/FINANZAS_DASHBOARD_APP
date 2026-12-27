@@ -216,8 +216,25 @@ export const backupService = {
   },
 
   /**
+   * Obtiene la totalidad de transacciones paginadas para evitar volcados truncados en backups JSON/CSV.
+   */
+  async fetchAllTransactions(): Promise<Transaction[]> {
+    const all: Transaction[] = [];
+    let page = 1;
+    const pageSize = 100;
+    while (page <= 50) {
+      const res = await transactionsService.list({ page, pageSize });
+      const batch = res?.data ?? [];
+      all.push(...batch);
+      if (!res?.hasNextPage || batch.length < pageSize) break;
+      page++;
+    }
+    return all;
+  },
+
+  /**
    * Restaura cuentas, metas, presupuestos, recurrentes y movimientos desde un respaldo JSON
-   * evitando duplicar registros que ya existan en la cuenta del usuario.
+   * evitando duplicar registros y preservando los saldos exactos sin doble aplicación de transacciones.
    */
   async restoreJsonBackup(
     backup: AppBackupData,
@@ -232,12 +249,55 @@ export const backupService = {
     restoredAccounts: number;
     restoredGoals: number;
     restoredTransactions: number;
+    skippedTransactions: number;
+    errors: string[];
   }> {
     const accountIdMap = new Map<string, string>();
+    const newlyCreatedAccountOldIds = new Set<string>();
     const goalIdMap = new Map<string, string>();
+    const newlyCreatedGoalOldIds = new Set<string>();
+    const errors: string[] = [];
     let restoredAccounts = 0;
     let restoredGoals = 0;
     let restoredTransactions = 0;
+    let skippedTransactions = 0;
+
+    // Precalcular impacto neto de las transacciones del backup sobre cada cuenta/meta nueva
+    // para crear la cuenta con el saldo INICIAL correcto y que al reproducir transacciones
+    // el saldo final coincida exactamente con acc.balance (sin doble conteo).
+    const txDeltaByOldAccountCents = new Map<string, number>();
+    const txDeltaByOldGoalCents = new Map<string, number>();
+    for (const tx of backup.transactions || []) {
+      const amtCents = Math.round((tx.amountCents ?? tx.amount * 100) || 0);
+      const toAmtCents = Math.round(
+        (tx.toAmountCents ??
+          (tx.toAmount != null ? tx.toAmount * 100 : amtCents)) ||
+          0,
+      );
+      if (tx.accountId && tx.accountId !== "direct-goal") {
+        const delta = tx.type === "income" ? amtCents : -amtCents;
+        txDeltaByOldAccountCents.set(
+          tx.accountId,
+          (txDeltaByOldAccountCents.get(tx.accountId) ?? 0) + delta,
+        );
+      }
+      if (tx.type === "transfer" && tx.toAccountId) {
+        txDeltaByOldAccountCents.set(
+          tx.toAccountId,
+          (txDeltaByOldAccountCents.get(tx.toAccountId) ?? 0) + toAmtCents,
+        );
+      }
+      if (tx.goalId) {
+        const gDelta =
+          tx.type === "income" && tx.categoryId === "cat-savings"
+            ? -toAmtCents
+            : toAmtCents;
+        txDeltaByOldGoalCents.set(
+          tx.goalId,
+          (txDeltaByOldGoalCents.get(tx.goalId) ?? 0) + gDelta,
+        );
+      }
+    }
 
     // 1. Cuentas
     for (const acc of backup.accounts || []) {
@@ -252,11 +312,17 @@ export const backupService = {
         accountIdMap.set(acc.id, match.id);
       } else {
         try {
+          const targetCents = Math.round(
+            (acc.balanceCents ?? acc.balance * 100) || 0,
+          );
+          const replayDeltaCents = txDeltaByOldAccountCents.get(acc.id) ?? 0;
+          const initialBalanceCents = targetCents - replayDeltaCents;
           const res = await accountsService.create({
             name: acc.name,
             type: acc.type,
             currency: acc.currency,
-            balance: acc.balance,
+            balance: initialBalanceCents / 100,
+            balanceCents: initialBalanceCents,
             color: acc.color,
             icon: acc.icon,
             creditLimit: acc.creditLimit,
@@ -265,10 +331,11 @@ export const backupService = {
           });
           if (res?.data?.id) {
             accountIdMap.set(acc.id, res.data.id);
+            newlyCreatedAccountOldIds.add(acc.id);
             restoredAccounts++;
           }
-        } catch {
-          // Continuar con siguientes
+        } catch (err: any) {
+          errors.push(`Cuenta "${acc.name}": ${err?.message || "Error"}`);
         }
       }
     }
@@ -285,10 +352,15 @@ export const backupService = {
         goalIdMap.set(g.id, match.id);
       } else {
         try {
+          const targetGoalCents = Math.round(
+            (g.currentAmountCents ?? g.currentAmount * 100) || 0,
+          );
+          const replayGoalDelta = txDeltaByOldGoalCents.get(g.id) ?? 0;
+          const initialGoalCents = Math.max(0, targetGoalCents - replayGoalDelta);
           const res = await goalsService.create({
             name: g.name,
             targetAmount: g.targetAmount,
-            currentAmount: g.currentAmount,
+            currentAmount: initialGoalCents / 100,
             currency: g.currency,
             deadline: g.deadline,
             icon: g.icon,
@@ -297,10 +369,11 @@ export const backupService = {
           });
           if (res?.data?.id) {
             goalIdMap.set(g.id, res.data.id);
+            newlyCreatedGoalOldIds.add(g.id);
             restoredGoals++;
           }
-        } catch {
-          // Continuar
+        } catch (err: any) {
+          errors.push(`Meta "${g.name}": ${err?.message || "Error"}`);
         }
       }
     }
@@ -354,7 +427,7 @@ export const backupService = {
       }
     }
 
-    // 5. Transacciones (solo si la cuenta no existía previamente o el movimiento no está registrado, para no alterar balances ya existentes)
+    // 5. Transacciones (solo para cuentas/metas recién creadas en esta restauración para preservar saldos exactos)
     for (const tx of backup.transactions || []) {
       const alreadyExists = existing.transactions.some(
         (e) =>
@@ -363,16 +436,20 @@ export const backupService = {
             Math.abs(e.amount - tx.amount) < 0.01 &&
             e.description === tx.description),
       );
-      // Si la cuenta ya existía con su saldo actual, evitamos re-aplicar transacciones antiguas sobre ella
-      const accountExistedBefore = existing.accounts.some(
-        (e) => e.id === tx.accountId,
-      );
-      if (alreadyExists || accountExistedBefore) continue;
-
       const mappedAccId =
         tx.accountId === "direct-goal"
           ? "direct-goal"
           : (accountIdMap.get(tx.accountId) ?? tx.accountId);
+      const isNewAccountOrDirectGoal =
+        tx.accountId === "direct-goal"
+          ? Boolean(tx.goalId && newlyCreatedGoalOldIds.has(tx.goalId))
+          : newlyCreatedAccountOldIds.has(tx.accountId);
+
+      if (alreadyExists || !isNewAccountOrDirectGoal) {
+        skippedTransactions++;
+        continue;
+      }
+
       const mappedToAccId = tx.toAccountId
         ? (accountIdMap.get(tx.toAccountId) ?? tx.toAccountId)
         : undefined;
@@ -388,7 +465,9 @@ export const backupService = {
           categoryId: tx.categoryId,
           type: tx.type,
           amount: tx.amount,
+          amountCents: tx.amountCents,
           toAmount: tx.toAmount,
+          toAmountCents: tx.toAmountCents,
           currency: tx.currency,
           description: tx.description,
           note: tx.note,
@@ -396,19 +475,21 @@ export const backupService = {
           idempotencyKey: `restore-${tx.id}`,
         });
         restoredTransactions++;
-      } catch {
-        // Continuar
+      } catch (err: any) {
+        errors.push(`Movimiento "${tx.description || tx.id}": ${err?.message || "Error"}`);
       }
     }
 
     // 6. Planes de cuotas
     for (const inst of backup.installments || []) {
       const mappedAccId = accountIdMap.get(inst.accountId);
-      const accountExistedBefore = existing.accounts.some(
-        (e) => e.id === inst.accountId,
-      );
-      if (!mappedAccId || accountExistedBefore || inst.status !== "active")
+      if (
+        !mappedAccId ||
+        !newlyCreatedAccountOldIds.has(inst.accountId) ||
+        inst.status !== "active"
+      ) {
         continue;
+      }
       try {
         await installmentsService.create({
           accountId: mappedAccId,
@@ -423,6 +504,12 @@ export const backupService = {
       }
     }
 
-    return { restoredAccounts, restoredGoals, restoredTransactions };
+    return {
+      restoredAccounts,
+      restoredGoals,
+      restoredTransactions,
+      skippedTransactions,
+      errors,
+    };
   },
 };

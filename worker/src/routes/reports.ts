@@ -24,9 +24,12 @@ export async function handleReports(
     const year = Math.min(2100, Math.max(2000, rawYear || new Date().getFullYear()));
     const month = Math.min(12, Math.max(1, rawMonth || new Date().getMonth() + 1));
     const currency = sanitizeCurrency(url.searchParams.get("currency") || "ARS");
-    const monthPattern = `${year}-${String(month).padStart(2, "0")}%`;
+    const monthStr = String(month).padStart(2, "0");
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const startDate = `${year}-${monthStr}-01`;
+    const endDate = `${year}-${monthStr}-${String(lastDay).padStart(2, "0")}`;
 
-    // Incluye transacciones propias y de cuentas compartidas en la moneda solicitada
+    // Incluye transacciones propias y de cuentas compartidas en la moneda solicitada (rango indexable)
     const txRows = await env.DB.prepare(
       `SELECT t.*,
               COALESCE(t.category_name_snapshot, c.name) as cat_name,
@@ -39,11 +42,11 @@ export async function handleReports(
          WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
        ))
          AND t.currency = ?
-         AND t.date LIKE ?
+         AND t.date >= ? AND t.date <= ?
          AND (t.category_id != 'cat-savings' OR t.category_id IS NULL)
          AND (t.goal_id IS NULL OR (t.type = 'income' AND t.category_id != 'cat-savings'))`,
     )
-      .bind(userId, userId, currency, monthPattern)
+      .bind(userId, userId, currency, startDate, endDate)
       .all();
 
     const txs = (txRows.results || []) as any[];
@@ -142,9 +145,10 @@ export async function handleReports(
     );
     const year = Math.min(2100, Math.max(2000, rawYear || new Date().getFullYear()));
     const currency = sanitizeCurrency(url.searchParams.get("currency") || "ARS");
-    const yearPattern = `${year}%`;
+    const startDate = `${year}-01-01`;
+    const endDate = `${year}-12-31`;
 
-    // Incluye transacciones propias y de cuentas compartidas en la moneda solicitada
+    // Incluye transacciones propias y de cuentas compartidas en la moneda solicitada (rango indexable)
     const txRows = await env.DB.prepare(
       `SELECT t.*,
               COALESCE(t.category_name_snapshot, c.name) as cat_name,
@@ -157,11 +161,11 @@ export async function handleReports(
          WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
        ))
          AND t.currency = ?
-         AND t.date LIKE ?
+         AND t.date >= ? AND t.date <= ?
          AND (t.category_id != 'cat-savings' OR t.category_id IS NULL)
          AND (t.goal_id IS NULL OR (t.type = 'income' AND t.category_id != 'cat-savings'))`,
     )
-      .bind(userId, userId, currency, yearPattern)
+      .bind(userId, userId, currency, startDate, endDate)
       .all();
 
     const txs = (txRows.results || []) as any[];

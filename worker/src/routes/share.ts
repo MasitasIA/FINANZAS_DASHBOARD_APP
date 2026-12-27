@@ -91,25 +91,38 @@ export async function handleShare(
       .bind(resourceType, resourceId, nowIso)
       .run();
 
-    const code = generateShareInviteCode();
     const expiresAt = new Date(
       Date.now() + 24 * 60 * 60 * 1000,
     ).toISOString();
 
-    await env.DB.prepare(
-      `INSERT OR REPLACE INTO share_invites (code, resource_type, resource_id, owner_id, owner_name, role, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        code,
-        resourceType,
-        resourceId,
-        userId,
-        userDisplayName,
-        inviteRole,
-        expiresAt,
-      )
-      .run();
+    let code = "";
+    let inserted = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      code = generateShareInviteCode();
+      try {
+        await env.DB.prepare(
+          `INSERT INTO share_invites (code, resource_type, resource_id, owner_id, owner_name, role, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+          .bind(
+            code,
+            resourceType,
+            resourceId,
+            userId,
+            userDisplayName,
+            inviteRole,
+            expiresAt,
+          )
+          .run();
+        inserted = true;
+        break;
+      } catch {
+        // Colisión de código único: reintentar con nuevo código aleatorio
+      }
+    }
+    if (!inserted) {
+      return error("No se pudo generar un código único. Intenta nuevamente.", 500);
+    }
 
     await logSharedAudit(env.DB, {
       resourceType,
@@ -146,7 +159,7 @@ export async function handleShare(
 
     const normalizedCode = cleanCode.startsWith("UNPO-")
       ? cleanCode
-      : cleanCode.length === 4
+      : cleanCode.length === 4 || cleanCode.length === 6
         ? `UNPO-${cleanCode}`
         : cleanCode;
 
@@ -197,10 +210,23 @@ export async function handleShare(
       return error("La cuenta o meta compartida ya no existe", 404);
     }
 
+    // Consumo atómico del código de un solo uso (evita race condition TOCTOU entre 2 usuarios concurrentes)
+    const consumeRes = await env.DB.prepare(
+      "DELETE FROM share_invites WHERE code = ? AND expires_at > ?",
+    )
+      .bind(normalizedCode, nowIso)
+      .run();
+
+    if (!consumeRes.meta || Number(consumeRes.meta.changes || 0) === 0) {
+      return error(
+        "El código de invitación ya fue utilizado o expiró",
+        409,
+      );
+    }
+
     const ownerMemberId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const editorMemberId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
-    // Consumir el código de invitación (DELETE) en la misma transacción atómica que el alta de miembro
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO shared_members (id, resource_type, resource_id, owner_id, user_id, display_name, role)
@@ -230,9 +256,6 @@ export async function handleShare(
         userId,
         userDisplayName,
         memberRole,
-      ),
-      env.DB.prepare("DELETE FROM share_invites WHERE code = ?").bind(
-        normalizedCode,
       ),
     ]);
 
@@ -278,6 +301,18 @@ export async function handleShare(
         .first();
       if (!isOwner) {
         return error("Solo el propietario puede quitar miembros", 403);
+      }
+    } else {
+      // Verificar que el usuario sea realmente miembro (no propietario) antes de permitir abandonar o borrar invitaciones
+      const membership = await env.DB.prepare(
+        `SELECT id FROM shared_members
+         WHERE resource_type = ? AND resource_id = ? AND user_id = ? AND role != 'owner'
+         LIMIT 1`,
+      )
+        .bind(resourceType, resourceId, userId)
+        .first();
+      if (!membership) {
+        return error("No eres miembro de este recurso compartido", 403);
       }
     }
 

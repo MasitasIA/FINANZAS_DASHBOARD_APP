@@ -6,13 +6,14 @@ import {
   sanitizeIcon,
   sanitizeCurrency,
   sanitizeAmount,
+  resolveCentsAndAmount,
   sanitizeDate,
   sanitizeTime,
   sanitizeTheme,
   sanitizeAccentTheme,
   parseSafeJsonBody,
 } from "../lib/sanitize";
-import { verifyAccountOwnership, verifyAccountWriteAccess } from "../lib/rls";
+import { verifyAccountWriteAccess, verifyCategoryAccess } from "../lib/rls";
 import {
   toCamelCaseRecurringExpense,
   computeNextDueDate,
@@ -89,40 +90,55 @@ export async function processAllDueFixedRecurring(
         : Math.round(Number(row.amount) * 100);
     const amount = amountCents / 100;
 
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO transactions (id, user_id, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          txId,
-          userId,
-          row.account_id,
-          row.category_id || defaultCategory,
-          itemType,
-          amount,
-          amountCents,
-          row.currency || "ARS",
-          sanitizeText(
-            `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
-            160,
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
+             VALUES (?, ?, 'Automático', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            txId,
+            userId,
+            row.account_id,
+            row.category_id || defaultCategory,
+            itemType,
+            amount,
+            amountCents,
+            row.currency || "ARS",
+            sanitizeText(
+              `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
+              160,
+            ),
+            itemType === "income"
+              ? "Acreditación automática (monto fijo)"
+              : "Descuento automático (monto fijo)",
+            localDate,
+            idempotencyKey,
           ),
-          itemType === "income"
-            ? "Acreditación automática (monto fijo)"
-            : "Descuento automático (monto fijo)",
-          localDate,
-          idempotencyKey,
-        ),
-      db
-        .prepare(
-          `UPDATE recurring_expenses
-           SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
-           WHERE id = ? AND user_id = ?`,
-        )
-        .bind(localDate, nextDueDate, row.id, userId),
-    ]);
-    appliedCount++;
+        db
+          .prepare(
+            `UPDATE recurring_expenses
+             SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(localDate, nextDueDate, row.id, userId),
+      ]);
+      appliedCount++;
+    } catch (err: any) {
+      if (String(err?.message || "").includes("UNIQUE")) {
+        await db
+          .prepare(
+            `UPDATE recurring_expenses
+             SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(localDate, nextDueDate, row.id, userId)
+          .run();
+      } else {
+        console.error("[Cron recurring item error]", row.id, err);
+      }
+    }
   }
 
   const installmentsCount = await processDueInstallments(db, localDate);
@@ -172,7 +188,7 @@ export async function handleRecurring(
     const dueRows = await env.DB.prepare(
       `SELECT r.*, a.name AS account_name, a.color AS account_color
        FROM recurring_expenses r
-       LEFT JOIN accounts a ON r.account_id = a.id AND a.user_id = r.user_id
+       LEFT JOIN accounts a ON r.account_id = a.id
        WHERE r.user_id = ? AND r.is_active = 1 AND r.due_date <= ?
        ORDER BY r.due_date ASC, r.due_day ASC`,
     )
@@ -187,13 +203,13 @@ export async function handleRecurring(
       const isVariable = Boolean(row.is_variable);
 
       if (!isVariable) {
-        // Monto fijo → descontar o acreditar automáticamente si la cuenta existe
-        const ownsAccount = await verifyAccountOwnership(
+        // Monto fijo → descontar o acreditar automáticamente solo si tiene permiso de escritura
+        const canWriteAccount = await verifyAccountWriteAccess(
           env.DB,
           row.account_id,
           userId,
         );
-        if (!ownsAccount) continue;
+        if (!canWriteAccount) continue;
 
         const itemType = row.type === "income" ? "income" : "expense";
         const defaultCategory =
@@ -208,8 +224,9 @@ export async function handleRecurring(
 
         const amountCents =
           row.amount_cents != null
-            ? row.amount_cents
+            ? Math.round(Number(row.amount_cents))
             : Math.round(Number(row.amount) * 100);
+        const amount = amountCents / 100;
         const idempotencyKey = `rec-${row.id}-${row.due_date}`;
         const existingTx = await env.DB.prepare(
           "SELECT id FROM transactions WHERE user_id = ? AND idempotency_key = ?",
@@ -218,35 +235,50 @@ export async function handleRecurring(
           .first();
 
         if (!existingTx) {
-          await env.DB.batch([
-            env.DB.prepare(
-              `INSERT INTO transactions (id, user_id, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).bind(
-              txId,
-              userId,
-              row.account_id,
-              row.category_id || defaultCategory,
-              itemType,
-              row.amount,
-              amountCents,
-              row.currency || "ARS",
-              sanitizeText(
-                `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
-                160,
+          try {
+            await env.DB.batch([
+              env.DB.prepare(
+                `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ).bind(
+                txId,
+                userId,
+                user.displayName || "Automático",
+                row.account_id,
+                row.category_id || defaultCategory,
+                itemType,
+                amount,
+                amountCents,
+                row.currency || "ARS",
+                sanitizeText(
+                  `${itemType === "income" ? "Ingreso automático fijo" : "Gasto automático fijo"}: ${row.name}`,
+                  160,
+                ),
+                itemType === "income"
+                  ? "Acreditación automática (monto fijo)"
+                  : "Descuento automático (monto fijo)",
+                localDate,
+                idempotencyKey,
               ),
-              itemType === "income"
-                ? "Acreditación automática (monto fijo)"
-                : "Descuento automático (monto fijo)",
-              localDate,
-              idempotencyKey,
-            ),
-            env.DB.prepare(
-              `UPDATE recurring_expenses
-               SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
-               WHERE id = ? AND user_id = ?`,
-            ).bind(localDate, nextDueDate, row.id, userId),
-          ]);
+              env.DB.prepare(
+                `UPDATE recurring_expenses
+                 SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+                 WHERE id = ? AND user_id = ?`,
+              ).bind(localDate, nextDueDate, row.id, userId),
+            ]);
+          } catch (raceErr: any) {
+            if (String(raceErr?.message || "").includes("UNIQUE")) {
+              await env.DB.prepare(
+                `UPDATE recurring_expenses
+                 SET last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+                 WHERE id = ? AND user_id = ?`,
+              )
+                .bind(localDate, nextDueDate, row.id, userId)
+                .run();
+            } else {
+              throw raceErr;
+            }
+          }
         } else {
           await env.DB.prepare(
             `UPDATE recurring_expenses
@@ -296,7 +328,7 @@ export async function handleRecurring(
     const rows = await env.DB.prepare(
       `SELECT r.*, a.name AS account_name, a.color AS account_color
        FROM recurring_expenses r
-       LEFT JOIN accounts a ON r.account_id = a.id AND a.user_id = r.user_id
+       LEFT JOIN accounts a ON r.account_id = a.id
        WHERE r.user_id = ?
        ORDER BY r.is_active DESC, r.due_day ASC, r.created_at ASC`,
     )
@@ -320,20 +352,26 @@ export async function handleRecurring(
     const name = sanitizeText(body.name, 80);
     if (!name) return error("El nombre del gasto es obligatorio", 400);
 
-    const amount = sanitizeAmount(body.amount, false, false);
-    if (amount === null) {
+    const resolvedAmt = resolveCentsAndAmount(
+      body.amount,
+      body.amountCents,
+      false,
+      false,
+    );
+    if (!resolvedAmt) {
       return error("El costo debe ser un número mayor a 0", 400);
     }
+    const { amount, cents: amountCents } = resolvedAmt;
 
     const accountId = sanitizeIdentifier(body.accountId);
-    const ownsAccount = await verifyAccountOwnership(
+    const canWriteAccount = await verifyAccountWriteAccess(
       env.DB,
       accountId,
       userId,
     );
-    if (!ownsAccount) {
+    if (!canWriteAccount) {
       return error(
-        "Acceso denegado: la cuenta seleccionada no existe o no te pertenece",
+        "Acceso denegado: la cuenta seleccionada no existe o tienes permiso de solo lectura",
         403,
       );
     }
@@ -341,7 +379,10 @@ export async function handleRecurring(
     const itemType = body.type === "income" ? "income" : "expense";
     const defaultCat =
       itemType === "income" ? "cat-salary" : "cat-services";
-    const categoryId = sanitizeIdentifier(body.categoryId) || defaultCat;
+    const rawCatId = sanitizeIdentifier(body.categoryId) || defaultCat;
+    const categoryId = (await verifyCategoryAccess(env.DB, rawCatId, userId))
+      ? rawCatId
+      : defaultCat;
     const currency = sanitizeCurrency(body.currency);
     const dueDate = sanitizeDate(body.dueDate);
     const parsedDay = Number(body.dueDay || dueDate.split("-")[2] || 1);
@@ -362,11 +403,6 @@ export async function handleRecurring(
     const isActive = body.isActive === false ? 0 : 1;
 
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-
-    const amountCents =
-      body.amountCents != null
-        ? Math.round(Number(body.amountCents))
-        : Math.round(amount * 100);
 
     await env.DB.prepare(
       `INSERT INTO recurring_expenses (id, user_id, type, account_id, category_id, name, amount, amount_cents, currency, due_date, due_day, frequency, is_variable, icon, color, is_active)
@@ -395,7 +431,7 @@ export async function handleRecurring(
     const created = await env.DB.prepare(
       `SELECT r.*, a.name AS account_name, a.color AS account_color
        FROM recurring_expenses r
-       LEFT JOIN accounts a ON r.account_id = a.id AND a.user_id = r.user_id
+       LEFT JOIN accounts a ON r.account_id = a.id
        WHERE r.id = ? AND r.user_id = ?`,
     )
       .bind(id, userId)
@@ -436,7 +472,7 @@ export async function handleRecurring(
     const updated = await env.DB.prepare(
       `SELECT r.*, a.name AS account_name, a.color AS account_color
        FROM recurring_expenses r
-       LEFT JOIN accounts a ON r.account_id = a.id AND a.user_id = r.user_id
+       LEFT JOIN accounts a ON r.account_id = a.id
        WHERE r.id = ? AND r.user_id = ?`,
     )
       .bind(id, userId)
@@ -458,22 +494,24 @@ export async function handleRecurring(
       .first();
     if (!row) return error("Registro automático no encontrado", 404);
 
-    const ownsAccount = await verifyAccountOwnership(
+    const canWriteAccount = await verifyAccountWriteAccess(
       env.DB,
       row.account_id,
       userId,
     );
-    if (!ownsAccount) {
+    if (!canWriteAccount) {
       return error(
-        "La cuenta asociada ya no existe. Edita el registro para elegir otra cuenta.",
-        400,
+        "La cuenta asociada ya no existe o tienes permiso de solo lectura.",
+        403,
       );
     }
 
-    // Leer monto real opcional y flag para actualizar valor fijo
+    // Leer monto real opcional, fecha local y flag para actualizar valor fijo
     let customAmount: number | null = null;
     let updateBaseAmount = false;
     let customNote: string | null = null;
+    let today = new Date().toISOString().slice(0, 10);
+    let customIdemKey: string | null = null;
     try {
       const parsed = await parseSafeJsonBody(request);
       if (parsed.ok && parsed.data) {
@@ -486,18 +524,36 @@ export async function handleRecurring(
         if (parsed.data.note) {
           customNote = sanitizeText(parsed.data.note, 250) || null;
         }
+        if (parsed.data.localDate) {
+          today = sanitizeDate(parsed.data.localDate);
+        }
+        if (parsed.data.idempotencyKey) {
+          customIdemKey = sanitizeIdentifier(parsed.data.idempotencyKey, 64);
+        }
       }
     } catch {
       // Cuerpo vacío permitido
     }
 
-    const effectiveAmount = customAmount ?? row.amount;
+    const baseCents =
+      row.amount_cents != null
+        ? Math.round(Number(row.amount_cents))
+        : Math.round(Number(row.amount) * 100);
+    const effectiveAmountCents =
+      customAmount !== null
+        ? Math.round((customAmount + Number.EPSILON) * 100)
+        : baseCents;
+    const effectiveAmount = effectiveAmountCents / 100;
     const itemType = row.type === "income" ? "income" : "expense";
     const defaultCategory =
       itemType === "income" ? "cat-salary" : "cat-services";
 
-    const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-    const today = new Date().toISOString().slice(0, 10);
+    const idempotencyKey = customIdemKey || `rec-${row.id}-${row.due_date}`;
+    const existingPayTx = await env.DB.prepare(
+      "SELECT id FROM transactions WHERE user_id = ? AND idempotency_key = ? LIMIT 1",
+    )
+      .bind(userId, idempotencyKey)
+      .first();
 
     const nextDueDate = computeNextDueDate(
       String(row.due_date || today),
@@ -505,46 +561,64 @@ export async function handleRecurring(
       String(row.frequency || "monthly"),
       today,
     );
-    const nextBaseAmount =
-      updateBaseAmount && customAmount !== null ? customAmount : row.amount;
+    const nextBaseAmountCents =
+      updateBaseAmount && customAmount !== null
+        ? effectiveAmountCents
+        : baseCents;
+    const nextBaseAmount = nextBaseAmountCents / 100;
 
-    const effectiveAmountCents = Math.round(effectiveAmount * 100);
-    const nextBaseAmountCents = Math.round(nextBaseAmount * 100);
-
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO transactions (id, user_id, account_id, category_id, type, amount, amount_cents, currency, description, note, date)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(
-        txId,
-        userId,
-        row.account_id,
-        row.category_id || defaultCategory,
-        itemType,
-        effectiveAmount,
-        effectiveAmountCents,
-        row.currency || "ARS",
-        sanitizeText(
-          `${itemType === "income" ? "Ingreso automático" : "Gasto automático"}: ${row.name}`,
-          160,
-        ),
-        customNote ??
-          (itemType === "income"
-            ? "Acreditación de ingreso automático"
-            : "Pago de gasto automático"),
-        today,
-      ),
-      env.DB.prepare(
-        `UPDATE recurring_expenses
-         SET amount = ?, amount_cents = ?, last_paid_date = ?, due_date = ?, updated_at = datetime('now')
-         WHERE id = ? AND user_id = ?`,
-      ).bind(nextBaseAmount, nextBaseAmountCents, today, nextDueDate, id, userId),
-    ]);
+    if (!existingPayTx) {
+      const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+      try {
+        await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, idempotency_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).bind(
+            txId,
+            userId,
+            user.displayName || "Usuario",
+            row.account_id,
+            row.category_id || defaultCategory,
+            itemType,
+            effectiveAmount,
+            effectiveAmountCents,
+            row.currency || "ARS",
+            sanitizeText(
+              `${itemType === "income" ? "Ingreso automático" : "Gasto automático"}: ${row.name}`,
+              160,
+            ),
+            customNote ??
+              (itemType === "income"
+                ? "Acreditación de ingreso automático"
+                : "Pago de gasto automático"),
+            today,
+            idempotencyKey,
+          ),
+          env.DB.prepare(
+            `UPDATE recurring_expenses
+             SET amount = ?, amount_cents = ?, last_paid_date = ?, due_date = ?, updated_at = datetime('now')
+             WHERE id = ? AND user_id = ?`,
+          ).bind(
+            nextBaseAmount,
+            nextBaseAmountCents,
+            today,
+            nextDueDate,
+            id,
+            userId,
+          ),
+        ]);
+      } catch (err: any) {
+        if (!String(err?.message || "").includes("UNIQUE")) {
+          throw err;
+        }
+      }
+    }
 
     const updated = await env.DB.prepare(
       `SELECT r.*, a.name AS account_name, a.color AS account_color
        FROM recurring_expenses r
-       LEFT JOIN accounts a ON r.account_id = a.id AND a.user_id = r.user_id
+       LEFT JOIN accounts a ON r.account_id = a.id
        WHERE r.id = ? AND r.user_id = ?`,
     )
       .bind(id, userId)
@@ -582,20 +656,28 @@ export async function handleRecurring(
     }
     if (body.accountId !== undefined) {
       const accountId = sanitizeIdentifier(body.accountId);
-      const ownsAccount = await verifyAccountOwnership(
+      const canWriteAccount = await verifyAccountWriteAccess(
         env.DB,
         accountId,
         userId,
       );
-      if (!ownsAccount) {
-        return error("La cuenta seleccionada no te pertenece", 403);
+      if (!canWriteAccount) {
+        return error(
+          "La cuenta seleccionada no te pertenece o es de solo lectura",
+          403,
+        );
       }
       fields.push("account_id = ?");
       values.push(accountId);
     }
     if (body.categoryId !== undefined) {
+      const nextCat = sanitizeIdentifier(body.categoryId) || "cat-services";
+      const validCat = await verifyCategoryAccess(env.DB, nextCat, userId);
+      if (!validCat) {
+        return error("Categoría inválida", 400);
+      }
       fields.push("category_id = ?");
-      values.push(sanitizeIdentifier(body.categoryId) || "cat-services");
+      values.push(nextCat);
     }
     if (body.currency !== undefined) {
       fields.push("currency = ?");
@@ -659,7 +741,7 @@ export async function handleRecurring(
     const updated = await env.DB.prepare(
       `SELECT r.*, a.name AS account_name, a.color AS account_color
        FROM recurring_expenses r
-       LEFT JOIN accounts a ON r.account_id = a.id AND a.user_id = r.user_id
+       LEFT JOIN accounts a ON r.account_id = a.id
        WHERE r.id = ? AND r.user_id = ?`,
     )
       .bind(id, userId)

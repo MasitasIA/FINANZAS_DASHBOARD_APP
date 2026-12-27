@@ -3,8 +3,9 @@ import {
   sanitizeText,
   sanitizeIdentifier,
   sanitizeCurrency,
-  sanitizeAmount,
   sanitizeDate,
+  sanitizeTags,
+  resolveCentsAndAmount,
   parseSafeJsonBody,
 } from "../lib/sanitize";
 import {
@@ -12,6 +13,7 @@ import {
   verifyAccountWriteAccess,
   verifyGoalOwnership,
   verifyGoalWriteAccess,
+  verifyCategoryAccess,
   logSharedAudit,
 } from "../lib/rls";
 import { toCamelCaseTransaction } from "../lib/formatters";
@@ -90,7 +92,9 @@ export async function handleTransactions(
         `(user_id = ?
           OR EXISTS (
             SELECT 1 FROM shared_members sm
-            WHERE sm.resource_type = 'account' AND sm.resource_id = transactions.account_id AND sm.user_id = ?
+            WHERE sm.resource_type = 'account'
+              AND (sm.resource_id = transactions.account_id OR sm.resource_id = transactions.to_account_id)
+              AND sm.user_id = ?
           )
           OR EXISTS (
             SELECT 1 FROM shared_members sm
@@ -124,16 +128,13 @@ export async function handleTransactions(
     const whereClause = `WHERE ${conditions.join(" AND ")}`;
 
     const countQuery = `SELECT COUNT(*) as count FROM transactions ${whereClause}`;
-    const totalResult = await env.DB.prepare(countQuery)
-      .bind(...bindings)
-      .first();
-    const total = (totalResult?.count as number) || 0;
-
     const listQuery = `SELECT * FROM transactions ${whereClause} ORDER BY date DESC, created_at DESC LIMIT ? OFFSET ?`;
-    const rows = await env.DB.prepare(listQuery)
-      .bind(...bindings, pageSize, offset)
-      .all();
-    const data = (rows.results || []).map(toCamelCaseTransaction);
+    const [countRes, rowsRes] = await env.DB.batch([
+      env.DB.prepare(countQuery).bind(...bindings),
+      env.DB.prepare(listQuery).bind(...bindings, pageSize, offset),
+    ]);
+    const total = Number(((countRes.results || [])[0] as any)?.count || 0);
+    const data = ((rowsRes.results || []) as any[]).map(toCamelCaseTransaction);
 
     return json({
       data,
@@ -161,10 +162,16 @@ export async function handleTransactions(
       return error("Tipo de transacción inválido", 400);
     }
 
-    const amount = sanitizeAmount(body.amount, false, false);
-    if (amount === null) {
+    const resolvedAmount = resolveCentsAndAmount(
+      body.amount,
+      body.amountCents,
+      false,
+      false,
+    );
+    if (!resolvedAmount) {
       return error("El monto debe ser un número positivo válido", 400);
     }
+    const { amount, cents: amountCents } = resolvedAmount;
 
     const isDirectGoalIncome =
       Boolean(goalId) &&
@@ -176,6 +183,15 @@ export async function handleTransactions(
       isDirectGoalIncome && (!rawCategoryId || rawCategoryId === "cat-savings")
         ? "cat-contribution"
         : rawCategoryId;
+
+    const canUseCategory = await verifyCategoryAccess(
+      env.DB,
+      categoryId,
+      userId,
+    );
+    if (!canUseCategory) {
+      return error("La categoría seleccionada no existe o no te pertenece", 400);
+    }
 
     if (!isDirectGoalIncome) {
       // ── RLS: Verificar permiso de escritura en la cuenta origen (bloquea 'viewer')
@@ -240,46 +256,97 @@ export async function handleTransactions(
       body.note != null ? sanitizeText(body.note, 400) || null : null;
     const currency = sanitizeCurrency(body.currency);
     const date = sanitizeDate(body.date);
-    const amountCents =
-      body.amountCents != null
-        ? Math.round(Number(body.amountCents))
-        : Math.round(amount * 100);
 
-    const parsedToAmount =
-      body.toAmount != null ? sanitizeAmount(body.toAmount, false, false) : null;
-    const toAmountCents =
-      body.toAmountCents != null
-        ? Math.round(Number(body.toAmountCents))
-        : parsedToAmount != null
-          ? Math.round(parsedToAmount * 100)
-          : null;
-    const toAmount =
-      toAmountCents != null ? toAmountCents / 100 : parsedToAmount;
+    const resolvedToAmount =
+      body.toAmount != null || body.toAmountCents != null
+        ? resolveCentsAndAmount(body.toAmount, body.toAmountCents, false, false)
+        : null;
+    const toAmountCents = resolvedToAmount ? resolvedToAmount.cents : null;
+    const toAmount = resolvedToAmount ? resolvedToAmount.amount : null;
 
-    await env.DB.prepare(
-      `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, to_account_id, to_amount, to_amount_cents, goal_id, idempotency_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        id,
-        userId,
-        userDisplayName,
-        accountId,
-        categoryId,
-        body.type,
-        amount,
-        amountCents,
-        currency,
-        description,
-        note,
-        date,
-        toAccountId,
-        toAmount,
-        toAmountCents,
-        goalId,
-        idempotencyKey,
+    // Etiquetas, comprobante y división entre categorías (splits)
+    const cleanTags = sanitizeTags(body.tags);
+    const tagsJson = cleanTags.length > 0 ? JSON.stringify(cleanTags) : null;
+    const receiptUri =
+      typeof body.receiptUri === "string" && body.receiptUri.trim().length > 0
+        ? sanitizeText(body.receiptUri, 500)
+        : null;
+    let splitsJson: string | null = null;
+    if (Array.isArray(body.splits) && body.splits.length > 0) {
+      const sanitizedSplits: {
+        categoryId: string;
+        amount: number;
+        amountCents: number;
+        note?: string;
+      }[] = [];
+      let sumCents = 0;
+      for (const s of body.splits.slice(0, 10)) {
+        const sCat = sanitizeIdentifier(s?.categoryId);
+        const sAmt = resolveCentsAndAmount(s?.amount, s?.amountCents, false, false);
+        if (!sCat || !sAmt) continue;
+        sumCents += sAmt.cents;
+        sanitizedSplits.push({
+          categoryId: sCat,
+          amount: sAmt.amount,
+          amountCents: sAmt.cents,
+          ...(s?.note ? { note: sanitizeText(s.note, 80) } : {}),
+        });
+      }
+      if (sanitizedSplits.length > 0 && Math.abs(sumCents - amountCents) > 1) {
+        return error(
+          "La suma de las divisiones por categoría debe coincidir con el monto total",
+          400,
+        );
+      }
+      if (sanitizedSplits.length > 0) {
+        splitsJson = JSON.stringify(sanitizedSplits);
+      }
+    }
+
+    try {
+      await env.DB.prepare(
+        `INSERT INTO transactions (id, user_id, author_name, account_id, category_id, type, amount, amount_cents, currency, description, note, date, to_account_id, to_amount, to_amount_cents, goal_id, idempotency_key, tags, receipt_uri, splits)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run();
+        .bind(
+          id,
+          userId,
+          userDisplayName,
+          accountId,
+          categoryId,
+          body.type,
+          amount,
+          amountCents,
+          currency,
+          description,
+          note,
+          date,
+          toAccountId,
+          toAmount,
+          toAmountCents,
+          goalId,
+          idempotencyKey,
+          tagsJson,
+          receiptUri,
+          splitsJson,
+        )
+        .run();
+    } catch (insertErr: any) {
+      if (
+        idempotencyKey &&
+        String(insertErr?.message || "").includes("UNIQUE")
+      ) {
+        const existingRace = await env.DB.prepare(
+          "SELECT * FROM transactions WHERE user_id = ? AND idempotency_key = ? LIMIT 1",
+        )
+          .bind(userId, idempotencyKey)
+          .first();
+        if (existingRace) {
+          return success(toCamelCaseTransaction(existingRace), 200);
+        }
+      }
+      throw insertErr;
+    }
 
     const created = await env.DB.prepare(
       "SELECT * FROM transactions WHERE id = ?",
@@ -303,6 +370,12 @@ export async function handleTransactions(
       (row.account_id &&
         row.account_id !== "direct-goal" &&
         (await verifyAccountOwnership(env.DB, String(row.account_id), userId))) ||
+      (row.to_account_id &&
+        (await verifyAccountOwnership(
+          env.DB,
+          String(row.to_account_id),
+          userId,
+        ))) ||
       (row.goal_id &&
         (await verifyGoalOwnership(env.DB, String(row.goal_id), userId)));
     if (!canRead) return error("Transacción no encontrada", 404);
@@ -319,7 +392,7 @@ export async function handleTransactions(
       .first();
     if (!existing) return error("Transacción no encontrada", 404);
 
-    // [P0-02] Verificar permisos de escritura sobre la cuenta o meta vinculada
+    // Verificar permisos de escritura sobre TODAS las entidades impactadas (cuenta origen, cuenta destino y meta)
     let canWrite = false;
     if (existing.account_id && existing.account_id !== "direct-goal") {
       canWrite = await verifyAccountWriteAccess(
@@ -328,6 +401,20 @@ export async function handleTransactions(
         userId,
       );
     } else if (existing.goal_id) {
+      canWrite = await verifyGoalWriteAccess(
+        env.DB,
+        String(existing.goal_id),
+        userId,
+      );
+    }
+    if (canWrite && existing.to_account_id) {
+      canWrite = await verifyAccountWriteAccess(
+        env.DB,
+        String(existing.to_account_id),
+        userId,
+      );
+    }
+    if (canWrite && existing.goal_id && existing.account_id !== "direct-goal") {
       canWrite = await verifyGoalWriteAccess(
         env.DB,
         String(existing.goal_id),
@@ -348,46 +435,112 @@ export async function handleTransactions(
     const fields: string[] = [];
     const values: any[] = [];
 
+    const changeNotes: string[] = [];
     if (body.description !== undefined) {
+      const nextDesc = sanitizeText(body.description, 160);
+      if (nextDesc !== existing.description) {
+        changeNotes.push(`Descripción: "${existing.description || ""}" → "${nextDesc}"`);
+      }
       fields.push("description = ?");
-      values.push(sanitizeText(body.description, 160));
+      values.push(nextDesc);
     }
     if (body.note !== undefined) {
       fields.push("note = ?");
       values.push(
         body.note != null ? sanitizeText(body.note, 400) || null : null,
       );
+      changeNotes.push("Nota actualizada");
     }
-    if (body.amount !== undefined) {
-      const amount = sanitizeAmount(body.amount, false, false);
-      if (amount === null) return error("Monto inválido", 400);
-      const amountCents =
-        body.amountCents != null
-          ? Math.round(Number(body.amountCents))
-          : Math.round(amount * 100);
+    if (body.amount !== undefined || body.amountCents !== undefined) {
+      const resolved = resolveCentsAndAmount(
+        body.amount,
+        body.amountCents,
+        false,
+        false,
+      );
+      if (!resolved) return error("Monto inválido", 400);
+      const oldAmt =
+        existing.amount_cents != null
+          ? Number(existing.amount_cents) / 100
+          : Number(existing.amount || 0);
+      if (resolved.amount !== oldAmt) {
+        changeNotes.push(`Monto: ${oldAmt} → ${resolved.amount}`);
+      }
       fields.push("amount = ?", "amount_cents = ?");
-      values.push(amount, amountCents);
+      values.push(resolved.amount, resolved.cents);
     }
-    if (body.toAmount !== undefined) {
-      const toAmount =
-        body.toAmount != null
-          ? sanitizeAmount(body.toAmount, false, false)
-          : null;
-      const toAmountCents =
-        toAmount != null ? Math.round(toAmount * 100) : null;
-      fields.push("to_amount = ?", "to_amount_cents = ?");
-      values.push(toAmount, toAmountCents);
+    if (body.toAmount !== undefined || body.toAmountCents !== undefined) {
+      if (body.toAmount === null && body.toAmountCents == null) {
+        fields.push("to_amount = ?", "to_amount_cents = ?");
+        values.push(null, null);
+      } else {
+        const resolved = resolveCentsAndAmount(
+          body.toAmount,
+          body.toAmountCents,
+          false,
+          false,
+        );
+        if (!resolved) return error("Monto destino inválido", 400);
+        fields.push("to_amount = ?", "to_amount_cents = ?");
+        values.push(resolved.amount, resolved.cents);
+      }
     }
     if (body.date !== undefined) {
+      const nextDate = sanitizeDate(body.date);
+      if (nextDate !== existing.date) {
+        changeNotes.push(`Fecha: ${existing.date} → ${nextDate}`);
+      }
       fields.push("date = ?");
-      values.push(sanitizeDate(body.date));
+      values.push(nextDate);
     }
     if (body.categoryId !== undefined) {
+      const nextCatId = sanitizeIdentifier(body.categoryId);
+      const validCat = await verifyCategoryAccess(env.DB, nextCatId, userId);
+      if (!validCat) {
+        return error("La categoría seleccionada no existe o no te pertenece", 400);
+      }
+      if (nextCatId !== existing.category_id) {
+        changeNotes.push("Categoría modificada");
+      }
       fields.push("category_id = ?");
-      values.push(sanitizeIdentifier(body.categoryId));
+      values.push(nextCatId);
+    }
+    if (body.tags !== undefined) {
+      const cleanTags = sanitizeTags(body.tags);
+      fields.push("tags = ?");
+      values.push(cleanTags.length > 0 ? JSON.stringify(cleanTags) : null);
+      changeNotes.push("Etiquetas actualizadas");
+    }
+    if (body.receiptUri !== undefined) {
+      const cleanUri =
+        typeof body.receiptUri === "string" && body.receiptUri.trim().length > 0
+          ? sanitizeText(body.receiptUri, 500)
+          : null;
+      fields.push("receipt_uri = ?");
+      values.push(cleanUri);
+      changeNotes.push(cleanUri ? "Comprobante adjuntado" : "Comprobante eliminado");
     }
 
     if (fields.length > 0) {
+      // Registrar historial de modificaciones en edit_history (máximo últimas 20 ediciones)
+      let prevHistory: any[] = [];
+      try {
+        if (existing.edit_history && typeof existing.edit_history === "string") {
+          const parsedHist = JSON.parse(existing.edit_history);
+          if (Array.isArray(parsedHist)) prevHistory = parsedHist;
+        }
+      } catch {
+        prevHistory = [];
+      }
+      if (changeNotes.length > 0) {
+        prevHistory.unshift({
+          editedAt: new Date().toISOString(),
+          editorName: userDisplayName || "Usuario",
+          summary: changeNotes.join(" · "),
+        });
+        fields.push("edit_history = ?");
+        values.push(JSON.stringify(prevHistory.slice(0, 20)));
+      }
       fields.push("updated_at = datetime('now')");
       values.push(id);
       await env.DB.prepare(
@@ -426,7 +579,7 @@ export async function handleTransactions(
       .first();
     if (!existing) return error("Transacción no encontrada", 404);
 
-    // [P0-02] Verificar permiso de escritura sobre la cuenta o meta antes de eliminar
+    // Verificar permiso de escritura sobre TODAS las entidades afectadas antes de eliminar
     let canWrite = false;
     if (existing.account_id && existing.account_id !== "direct-goal") {
       canWrite = await verifyAccountWriteAccess(
@@ -441,6 +594,20 @@ export async function handleTransactions(
         userId,
       );
     }
+    if (canWrite && existing.to_account_id) {
+      canWrite = await verifyAccountWriteAccess(
+        env.DB,
+        String(existing.to_account_id),
+        userId,
+      );
+    }
+    if (canWrite && existing.goal_id && existing.account_id !== "direct-goal") {
+      canWrite = await verifyGoalWriteAccess(
+        env.DB,
+        String(existing.goal_id),
+        userId,
+      );
+    }
     if (!canWrite) {
       return error(
         "Acceso denegado: no tienes permisos para eliminar este movimiento",
@@ -448,9 +615,53 @@ export async function handleTransactions(
       );
     }
 
-    await env.DB.prepare("DELETE FROM transactions WHERE id = ?")
-      .bind(id)
-      .run();
+    const deleteStmts: any[] = [];
+
+    // Si el movimiento era un pago de resumen de tarjeta, conciliar statement_payments y paid_amount_cents
+    if (existing.statement_id) {
+      const linkedPayment = await env.DB.prepare(
+        "SELECT id, amount_cents FROM statement_payments WHERE transaction_id = ? LIMIT 1",
+      )
+        .bind(id)
+        .first();
+      const reverseCents = linkedPayment
+        ? Math.round(Number(linkedPayment.amount_cents || 0))
+        : Math.round(
+            Number(existing.to_amount_cents ?? existing.amount_cents ?? 0),
+          );
+      if (linkedPayment) {
+        deleteStmts.push(
+          env.DB.prepare("DELETE FROM statement_payments WHERE id = ?").bind(
+            String(linkedPayment.id),
+          ),
+        );
+      }
+      if (reverseCents > 0) {
+        deleteStmts.push(
+          env.DB.prepare(
+            `UPDATE credit_card_statements
+             SET paid_amount_cents = MAX(0, paid_amount_cents - ?),
+                 status = CASE
+                   WHEN MAX(0, paid_amount_cents - ?) >= total_due_cents AND total_due_cents > 0 THEN 'paid_full'
+                   WHEN MAX(0, paid_amount_cents - ?) > 0 THEN 'paid_partial'
+                   ELSE 'closed'
+                 END,
+                 updated_at = datetime('now')
+             WHERE id = ?`,
+          ).bind(
+            reverseCents,
+            reverseCents,
+            reverseCents,
+            String(existing.statement_id),
+          ),
+        );
+      }
+    }
+
+    deleteStmts.push(
+      env.DB.prepare("DELETE FROM transactions WHERE id = ?").bind(id),
+    );
+    await env.DB.batch(deleteStmts);
 
     if (existing.account_id && existing.account_id !== "direct-goal") {
       await logSharedAudit(env.DB, {

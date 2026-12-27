@@ -27,6 +27,7 @@ import { handleSystemStats } from "./routes/system-stats";
 import { handleInstallments } from "./routes/installments";
 import { handleStatements } from "./routes/statements";
 import { handleBudgets } from "./routes/budgets";
+import { handleNetWorth } from "./routes/net-worth";
 
 export type { Env };
 
@@ -153,8 +154,13 @@ export default {
         return await handleBudgets(request, env, url, authUser);
       }
 
+      if (path === "/net-worth" || path.startsWith("/net-worth/")) {
+        return await handleNetWorth(request, env, url, authUser);
+      }
+
       return error("Ruta no encontrada", 404);
-    } catch {
+    } catch (err) {
+      console.error("[Worker fetch error]", method, path, err);
       return error("Error interno al procesar la solicitud", 500);
     }
   },
@@ -163,8 +169,8 @@ export default {
     try {
       await ensureSharedSchema(env.DB);
       await processAllDueFixedRecurring(env.DB);
-    } catch {
-      // Silenciar errores en cron para no interrumpir siguientes ejecuciones
+    } catch (err) {
+      console.error("[Worker scheduled cron error]", err);
     }
   },
 };

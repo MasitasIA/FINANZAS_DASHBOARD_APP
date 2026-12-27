@@ -19,6 +19,8 @@ import {
   Typography,
 } from "@/components/ui";
 import { ShareResourceModal } from "@/components/shared/ShareModals";
+import { InstallmentSimulatorModal } from "@/components/cards/InstallmentSimulatorModal";
+import { projectCreditCardMonths } from "@/utils/credit-analytics";
 import {
   useAccount,
   useAccounts,
@@ -92,6 +94,7 @@ export default function AccountDetailScreen() {
 
   // Modals state
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showSimulatorModal, setShowSimulatorModal] = useState(false);
   const [showEditAccountModal, setShowEditAccountModal] = useState(false);
   const [editName, setEditName] = useState("");
   const [editColor, setEditColor] = useState("");
@@ -965,11 +968,16 @@ export default function AccountDetailScreen() {
               </Typography>
             ) : (
               transactions.map((tx) => {
-                const isCardPayment =
-                  isCredit &&
-                  tx.type === "transfer" &&
-                  tx.toAccountId === account.id;
-                const isPositive = tx.type === "income" || isCardPayment;
+                const isIncomingTransfer =
+                  tx.type === "transfer" && tx.toAccountId === account.id;
+                const isPositive = tx.type === "income" || isIncomingTransfer;
+                const displayAmount =
+                  isIncomingTransfer && tx.toAmount != null
+                    ? tx.toAmount
+                    : tx.amount;
+                const displayCurrency = isIncomingTransfer
+                  ? account.currency
+                  : tx.currency;
                 return (
                   <Pressable
                     key={tx.id}
@@ -995,7 +1003,7 @@ export default function AccountDetailScreen() {
                         }`}
                       >
                         {isPositive ? "+" : "-"}
-                        {formatCurrency(tx.amount, tx.currency)}
+                        {formatCurrency(displayAmount, displayCurrency)}
                       </Typography>
                       <MaterialCommunityIcons
                         name="chevron-right"
@@ -1013,30 +1021,95 @@ export default function AccountDetailScreen() {
         {/* ── Pestaña: Cuotas en curso (Tarjetas de crédito) ─── */}
         {isCredit && creditTab === "installments" && (
           <>
-            <View className="flex-row items-center justify-between pt-2">
-              <Typography variant="h2">Cuotas y compras financiadas</Typography>
-              <Pressable
-                onPress={() =>
-                  router.push({
-                    pathname: "/transaction/new",
-                    params: { accountId: id, type: "expense" },
-                  })
-                }
-                className="flex-row items-center gap-1.5 px-3 py-1.5 rounded-full bg-primary-600 active:opacity-80"
-              >
-                <MaterialCommunityIcons
-                  name="plus"
-                  size={16}
-                  color={colors.white}
-                />
-                <Typography
-                  variant="caption"
-                  className="font-semibold text-white"
+            <View className="flex-row items-center justify-between pt-2 gap-2">
+              <Typography variant="h2" className="flex-1" numberOfLines={1}>
+                Cuotas financiadas
+              </Typography>
+              <View className="flex-row items-center gap-1.5">
+                <Pressable
+                  onPress={() => setShowSimulatorModal(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Simular compra en cuotas"
+                  className="flex-row items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface-800 border border-primary-500/40 active:opacity-80"
                 >
-                  Nueva cuota
-                </Typography>
-              </Pressable>
+                  <MaterialCommunityIcons
+                    name="calculator-variant-outline"
+                    size={15}
+                    color={colors.primary[500]}
+                  />
+                  <Typography
+                    variant="caption"
+                    className="font-semibold text-primary-500"
+                  >
+                    Simular
+                  </Typography>
+                </Pressable>
+                <Pressable
+                  onPress={() =>
+                    router.push({
+                      pathname: "/transaction/new",
+                      params: { accountId: id, type: "expense" },
+                    })
+                  }
+                  className="flex-row items-center gap-1 px-3 py-1.5 rounded-full bg-primary-600 active:opacity-80"
+                >
+                  <MaterialCommunityIcons
+                    name="plus"
+                    size={16}
+                    color={colors.white}
+                  />
+                  <Typography
+                    variant="caption"
+                    className="font-semibold text-white"
+                  >
+                    Nueva
+                  </Typography>
+                </Pressable>
+              </View>
             </View>
+
+            {/* Proyección mes a mes de deuda comprometida y liberación de límite */}
+            {installmentsList.some((i) => i.status === "active") && (() => {
+              const monthlyProj = projectCreditCardMonths(
+                account,
+                installmentsList,
+                6,
+              );
+              return (
+                <Card className="p-3.5 gap-2.5 border border-primary-500/20">
+                  <View className="flex-row items-center justify-between">
+                    <Typography className="text-xs font-bold text-text-primary">
+                      Proyección de cuotas y límite (6 meses)
+                    </Typography>
+                    <MaterialCommunityIcons
+                      name="chart-timeline-variant"
+                      size={16}
+                      color={colors.primary[500]}
+                    />
+                  </View>
+                  <View className="gap-1.5">
+                    {monthlyProj.map((mp) => (
+                      <View
+                        key={mp.monthKey}
+                        className="flex-row items-center justify-between py-1 border-b border-surface-600/30 last:border-b-0"
+                      >
+                        <Typography className="text-xs font-semibold text-text-secondary w-16">
+                          {mp.monthLabel}
+                        </Typography>
+                        <Typography className="text-xs font-bold text-danger-500">
+                          {formatCurrency(mp.installmentsDue, account.currency)}
+                        </Typography>
+                        {account.creditLimit ? (
+                          <Typography variant="caption" muted className="text-[11px]">
+                            Disp: {formatCurrency(mp.projectedAvailableLimit, account.currency)}
+                          </Typography>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                </Card>
+              );
+            })()}
 
             {loadingInstallments ? (
               <ActivityIndicator color={colors.primary[500]} />
@@ -2603,6 +2676,31 @@ export default function AccountDetailScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* ── Simulador de Compras en Cuotas ─────────────────── */}
+      {isCredit && account && (
+        <InstallmentSimulatorModal
+          visible={showSimulatorModal}
+          onClose={() => setShowSimulatorModal(false)}
+          cardName={account.name}
+          currency={account.currency}
+          availableLimit={
+            account.creditLimit != null
+              ? calculateCreditCardMetrics(
+                  account.creditLimit,
+                  account.balance,
+                  account.futureInstallmentsDebt ?? 0,
+                ).availableLimit
+              : undefined
+          }
+          onProceedToRegister={() =>
+            router.push({
+              pathname: "/transaction/new",
+              params: { accountId: id, type: "expense" },
+            })
+          }
+        />
+      )}
 
       {/* ── Modal de Confirmación Unificado ────────────────── */}
       <ConfirmModal

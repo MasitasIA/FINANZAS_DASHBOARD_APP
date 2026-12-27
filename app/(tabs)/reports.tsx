@@ -87,7 +87,10 @@ export default function ReportsScreen() {
 
   const monthlyReport = monthlyQuery.data?.data;
   const annualReport = annualQuery.data?.data;
-  const accounts = accountsData?.data ?? [];
+  const accounts = React.useMemo(
+    () => accountsData?.data ?? [],
+    [accountsData?.data],
+  );
   const goals = goalsData?.data ?? [];
   const { data: installmentsData } = useInstallments();
   const installments = React.useMemo(
@@ -132,10 +135,12 @@ export default function ReportsScreen() {
   const currentMonthBreakdown = annualReport?.monthlyBreakdown?.find(
     (m) => m.month === currentMonthNum,
   );
-  const prevMonthNum = currentMonthNum === 1 ? 12 : currentMonthNum - 1;
-  const prevMonthBreakdown = annualReport?.monthlyBreakdown?.find(
-    (m) => m.month === prevMonthNum,
-  );
+  // Evitar comparar Enero con Diciembre del mismo año (mes futuro)
+  const prevMonthNum = currentMonthNum > 1 ? currentMonthNum - 1 : null;
+  const prevMonthBreakdown =
+    prevMonthNum !== null
+      ? annualReport?.monthlyBreakdown?.find((m) => m.month === prevMonthNum)
+      : undefined;
 
   const momComparison = React.useMemo(() => {
     if (!currentMonthBreakdown || !prevMonthBreakdown) return null;
@@ -163,9 +168,17 @@ export default function ReportsScreen() {
     };
   }, [currentMonthBreakdown, prevMonthBreakdown]);
 
-  // ── Cuotas Futuras Comprometidas para Proyección ─────────────────────────
+  // ── Cuotas Futuras Comprometidas para Proyección (filtradas por moneda seleccionada) ──
   const futureInstallmentsByHorizon = React.useMemo(() => {
-    const activePlans = installments.filter((p) => p.status === "active");
+    const accountCurrencyById = new Map<string, string>();
+    for (const acc of accounts) {
+      accountCurrencyById.set(acc.id, acc.currency || "ARS");
+    }
+    const activePlans = installments.filter(
+      (p) =>
+        p.status === "active" &&
+        (accountCurrencyById.get(p.accountId) || "ARS") === currency,
+    );
     const getCommittedInMonths = (monthsAhead: number) => {
       return activePlans.reduce((sum, p) => {
         const remaining = Math.max(0, p.installmentsCount - (p.paidInstallmentsCount ?? 0));
@@ -186,7 +199,7 @@ export default function ReportsScreen() {
         0,
       ),
     };
-  }, [installments]);
+  }, [installments, accounts, currency]);
 
   // ── Cálculos de Proyección Financiera ───────────────────────────────────────
   // 1. Patrimonio inicial actual en la moneda seleccionada (Cuentas + Metas)
@@ -334,13 +347,14 @@ export default function ReportsScreen() {
   const totalExpenses = currentReport?.totalExpenses ?? 0;
   const netBalance = currentReport?.netBalance ?? 0;
 
-  // Detección de aumentos anómalos de gasto por categoría (+25% o concentración >30%)
+  // Detección de concentración anómala de gasto por categoría (>=30% del mes y umbral por moneda)
   const spendingAnomalies = React.useMemo(() => {
     if (!isMonthly || !expenseCategories.length) return [];
+    const minThreshold = currency === "ARS" ? 5000 : 20;
     return expenseCategories.filter(
-      (cat) => cat.percentage >= 30 && cat.total > 5000,
+      (cat) => cat.percentage >= 30 && cat.total >= minThreshold,
     );
-  }, [isMonthly, expenseCategories]);
+  }, [isMonthly, expenseCategories, currency]);
 
   // Datos formateados para el gráfico de torta / dona
   const pieChartData: PieChartDataItem[] = activeCategories.map((c) => ({
@@ -947,14 +961,14 @@ export default function ReportsScreen() {
             </View>
 
             {/* ── Tiempo estimado para alcanzar tus Metas Activas ──────── */}
-            {goals.filter((g) => g.status === "active").length > 0 && (
+            {goals.filter((g) => g.status === "active" && (g.currency || "ARS") === currency).length > 0 && (
               <View className="gap-2.5">
                 <Typography variant="h2">
-                  Proyección de tus metas activas
+                  Proyección de tus metas activas ({currency})
                 </Typography>
                 <Card className="p-3.5 gap-3">
                   {goals
-                    .filter((g) => g.status === "active")
+                    .filter((g) => g.status === "active" && (g.currency || "ARS") === currency)
                     .map((goal) => {
                       const remaining = Math.max(
                         0,

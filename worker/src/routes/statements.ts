@@ -219,8 +219,12 @@ export async function handleStatements(
       );
     }
 
-    const interestCents = body.interestCents
-      ? Math.max(0, Math.round(Number(body.interestCents)))
+    const rawInterestCents =
+      body.interestCents !== undefined && body.interestCents !== null
+        ? Number(body.interestCents)
+        : 0;
+    const interestCents = Number.isFinite(rawInterestCents)
+      ? Math.max(0, Math.round(rawInterestCents))
       : 0;
     const totalDueCents =
       previousBalanceCents + chargesCents + installmentsCents + interestCents;
@@ -287,10 +291,9 @@ export async function handleStatements(
       const paymentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
       const paidCents = Math.max(1, Number(adv.paid_cents || 0));
       batchStmts.push(
-        env.DB.prepare("UPDATE transactions SET statement_id = ? WHERE id = ?").bind(
-          id,
-          String(adv.id),
-        ),
+        env.DB.prepare(
+          "UPDATE transactions SET statement_id = ? WHERE id = ? AND statement_id IS NULL",
+        ).bind(id, String(adv.id)),
         env.DB.prepare(
           `INSERT INTO statement_payments (
              id, statement_id, account_id, from_account_id, transaction_id,
@@ -359,15 +362,23 @@ export async function handleStatements(
        FROM credit_card_statements s
        JOIN accounts a ON s.account_id = a.id
        WHERE s.id = ?
-         AND (s.user_id = ? OR EXISTS (
+         AND (a.user_id = ? OR EXISTS (
            SELECT 1 FROM shared_members sm
-           WHERE sm.resource_type = 'account' AND sm.resource_id = s.account_id AND sm.user_id = ?
+           WHERE sm.resource_type = 'account'
+             AND sm.resource_id = s.account_id
+             AND sm.user_id = ?
+             AND sm.role IN ('owner', 'editor')
          ))`,
     )
       .bind(statementId, userId, userId)
       .first();
 
-    if (!statement) return error("Resumen no encontrado", 404);
+    if (!statement) {
+      return error(
+        "Resumen no encontrado o tienes permiso de solo lectura",
+        403,
+      );
+    }
     if (statement.status === "paid_full") {
       return error("Este resumen ya se encuentra pagado en su totalidad", 409);
     }
@@ -392,17 +403,55 @@ export async function handleStatements(
       return error("No tienes permiso de escritura en la cuenta de pago", 403);
     }
 
+    const fromAccount = await env.DB.prepare(
+      "SELECT id, currency FROM accounts WHERE id = ?",
+    )
+      .bind(fromAccountId)
+      .first();
+    if (!fromAccount) {
+      return error("La cuenta de origen seleccionada no existe", 404);
+    }
+
     const payAmount = sanitizeAmount(body.amount, false, false);
     if (payAmount === null || payAmount <= 0) {
       return error("El importe a pagar debe ser mayor a 0", 400);
     }
 
-    const payAmountCents = Math.round(payAmount * 100);
-    const currentPaidCents = Number(statement.paid_amount_cents || 0);
-    const totalDueCents = Number(statement.total_due_cents || 0);
-    const newPaidAmountCents = currentPaidCents + payAmountCents;
-    const newStatus =
-      newPaidAmountCents >= totalDueCents ? "paid_full" : "paid_partial";
+    const cardCurrency = String(statement.account_currency || "ARS");
+    const fromCurrency = String(fromAccount.currency || cardCurrency);
+    const payAmountCents = Math.round((payAmount + Number.EPSILON) * 100);
+
+    // Soporte multimoneda: si la cuenta de origen tiene distinta moneda, exigir fromAmount explícito
+    let debitCents = payAmountCents;
+    if (fromCurrency !== cardCurrency) {
+      const parsedFromAmount = sanitizeAmount(body.fromAmount, false, false);
+      if (parsedFromAmount === null || parsedFromAmount <= 0) {
+        return error(
+          `Debes indicar el importe en ${fromCurrency} (fromAmount) para pagar un resumen en ${cardCurrency}`,
+          400,
+        );
+      }
+      debitCents = Math.round((parsedFromAmount + Number.EPSILON) * 100);
+    }
+
+    const idempotencyKey = body.idempotencyKey
+      ? sanitizeIdentifier(body.idempotencyKey, 64)
+      : null;
+    if (idempotencyKey) {
+      const existingTx = await env.DB.prepare(
+        "SELECT id FROM transactions WHERE user_id = ? AND idempotency_key = ? LIMIT 1",
+      )
+        .bind(userId, idempotencyKey)
+        .first();
+      if (existingTx) {
+        const currentStmt = await env.DB.prepare(
+          "SELECT * FROM credit_card_statements WHERE id = ?",
+        )
+          .bind(statementId)
+          .first();
+        return success(toCamelCaseStatement(currentStmt, []));
+      }
+    }
 
     const txId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const paymentId = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
@@ -413,31 +462,33 @@ export async function handleStatements(
       body.note || `Pago de resumen vencimiento ${statement.due_date}`,
       200,
     );
-    const cardCurrency = String(statement.account_currency || "ARS");
 
-    // 1. Insertar transacción de transferencia (vinculada con statement_id)
+    // 1. Insertar transacción de transferencia (vinculada con statement_id + soporte multimoneda)
     // 2. Insertar registro histórico en statement_payments
-    // 3. Actualizar acumulado y estado del resumen
+    // 3. Incrementar atómicamente paid_amount_cents para evitar pérdida de actualizaciones concurrentes
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO transactions (
            id, user_id, author_name, account_id, to_account_id,
-           category_id, type, amount, amount_cents, currency,
-           description, note, date, statement_id
-         ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, ?, ?, ?, ?)`,
+           category_id, type, amount, amount_cents, to_amount, to_amount_cents,
+           currency, description, note, date, statement_id, idempotency_key
+         ) VALUES (?, ?, ?, ?, ?, 'cat-card-payment', 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         txId,
         userId,
         user.displayName || "Usuario",
         fromAccountId,
         statement.account_id,
+        debitCents / 100,
+        debitCents,
         payAmountCents / 100,
         payAmountCents,
-        cardCurrency,
+        fromCurrency,
         `Pago de tarjeta: ${statement.account_name || "Resumen"}`,
         txNote,
         txDate,
         statementId,
+        idempotencyKey,
       ),
       env.DB.prepare(
         `INSERT INTO statement_payments (
@@ -459,9 +510,14 @@ export async function handleStatements(
       ),
       env.DB.prepare(
         `UPDATE credit_card_statements
-         SET paid_amount_cents = ?, status = ?, updated_at = datetime('now')
+         SET paid_amount_cents = paid_amount_cents + ?,
+             status = CASE
+               WHEN paid_amount_cents + ? >= total_due_cents THEN 'paid_full'
+               ELSE 'paid_partial'
+             END,
+             updated_at = datetime('now')
          WHERE id = ?`,
-      ).bind(newPaidAmountCents, newStatus, statementId),
+      ).bind(payAmountCents, payAmountCents, statementId),
     ]);
 
     const updated = await env.DB.prepare(

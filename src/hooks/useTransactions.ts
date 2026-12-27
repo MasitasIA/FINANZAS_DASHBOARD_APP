@@ -39,32 +39,43 @@ export function useCreateTransaction() {
       transactionsService.create(data),
     onSuccess: (_res, variables) => {
       // Verificar umbrales de presupuesto (80% y 100%) al registrar un gasto
+      // Busca en todas las entradas cacheadas bajo ["budgets", currency, month, year]
       if (variables.type === "expense" && variables.categoryId) {
         try {
-          const cachedBudgets = qc.getQueryData<ApiResponse<Budget[]>>([
-            "budgets",
-          ]);
-          const budget = cachedBudgets?.data?.find(
-            (b) =>
-              b.categoryId === variables.categoryId &&
-              (b.currency || "ARS") === (variables.currency || "ARS"),
-          );
-          if (budget && budget.amount > 0) {
-            const prevSpent = budget.spentAmount ?? 0;
-            const prevPct = (prevSpent / budget.amount) * 100;
+          const allBudgetQueries = qc.getQueriesData<ApiResponse<Budget[]>>({
+            queryKey: ["budgets"],
+          });
+          const txCurr = variables.currency || "ARS";
+          let matchedBudget: Budget | undefined;
+          for (const [, cached] of allBudgetQueries) {
+            const found = cached?.data?.find(
+              (b) =>
+                b.categoryId === variables.categoryId &&
+                (b.currency || "ARS") === txCurr,
+            );
+            if (found) {
+              matchedBudget = found;
+              break;
+            }
+          }
+          if (matchedBudget && matchedBudget.amount > 0) {
+            const prevSpent = matchedBudget.spentAmount ?? 0;
+            const prevPct = (prevSpent / matchedBudget.amount) * 100;
             const nextSpent = prevSpent + variables.amount;
-            const nextPct = Math.round((nextSpent / budget.amount) * 100);
+            const nextPct = Math.round(
+              (nextSpent / matchedBudget.amount) * 100,
+            );
 
             if (
               (prevPct < 80 && nextPct >= 80) ||
               (prevPct < 100 && nextPct >= 100)
             ) {
               void notifyBudgetAlert(
-                budget.categoryName || "Presupuesto",
+                matchedBudget.categoryName || "Presupuesto",
                 nextPct,
                 nextSpent,
-                budget.amount,
-                budget.currency,
+                matchedBudget.amount,
+                matchedBudget.currency,
               );
             }
           }
@@ -100,6 +111,9 @@ export function useUpdateTransaction() {
       qc.invalidateQueries({ queryKey: ["accounts"] });
       qc.invalidateQueries({ queryKey: ["goals"] });
       qc.invalidateQueries({ queryKey: ["reports"] });
+      qc.invalidateQueries({ queryKey: ["budgets"] });
+      qc.invalidateQueries({ queryKey: ["installments"] });
+      qc.invalidateQueries({ queryKey: ["statements"] });
     },
   });
 }

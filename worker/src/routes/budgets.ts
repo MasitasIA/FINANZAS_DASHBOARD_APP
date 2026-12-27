@@ -45,6 +45,23 @@ export async function handleBudgets(
     const prevLastDay = new Date(prevYear, prevMonth, 0).getDate();
     const prevEndDate = `${prevPrefix}-${String(prevLastDay).padStart(2, "0")}`;
 
+    // Período de los 3 meses previos para promedio histórico y recomendaciones inteligentes
+    const histStartObj = new Date(Date.UTC(year, month - 4, 1));
+    const histStartDate = histStartObj.toISOString().slice(0, 10);
+
+    // Rango semanal actual (lunes a domingo) y semana anterior para presupuestos semanales
+    const dayOfWeek = (now.getUTCDay() + 6) % 7; // 0 = lunes
+    const weekStartObj = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - dayOfWeek),
+    );
+    const weekEndObj = new Date(weekStartObj.getTime() + 6 * 86400000);
+    const prevWeekStartObj = new Date(weekStartObj.getTime() - 7 * 86400000);
+    const prevWeekEndObj = new Date(weekStartObj.getTime() - 1 * 86400000);
+    const weekStart = weekStartObj.toISOString().slice(0, 10);
+    const weekEnd = weekEndObj.toISOString().slice(0, 10);
+    const prevWeekStart = prevWeekStartObj.toISOString().slice(0, 10);
+    const prevWeekEnd = prevWeekEndObj.toISOString().slice(0, 10);
+
     let query = `
       SELECT b.*,
              c.name AS category_name, c.icon AS category_icon, c.color AS category_color,
@@ -58,7 +75,10 @@ export async function handleBudgets(
                    SELECT 1 FROM shared_members sm
                    WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
                  ))
-                 AND t.date BETWEEN ? AND ?
+                 AND (
+                   (COALESCE(b.period, 'monthly') = 'weekly' AND t.date BETWEEN ? AND ?)
+                   OR (COALESCE(b.period, 'monthly') != 'weekly' AND t.date BETWEEN ? AND ?)
+                 )
              ), 0) AS spent_amount_cents,
              COALESCE((
                SELECT SUM(t.amount_cents)
@@ -70,8 +90,23 @@ export async function handleBudgets(
                    SELECT 1 FROM shared_members sm
                    WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
                  ))
+                 AND (
+                   (COALESCE(b.period, 'monthly') = 'weekly' AND t.date BETWEEN ? AND ?)
+                   OR (COALESCE(b.period, 'monthly') != 'weekly' AND t.date BETWEEN ? AND ?)
+                 )
+             ), 0) AS prev_spent_amount_cents,
+             COALESCE((
+               SELECT SUM(t.amount_cents)
+               FROM transactions t
+               WHERE t.category_id = b.category_id
+                 AND t.type = 'expense'
+                 AND t.currency = b.currency
+                 AND (t.user_id = ? OR EXISTS (
+                   SELECT 1 FROM shared_members sm
+                   WHERE sm.resource_type = 'account' AND sm.resource_id = t.account_id AND sm.user_id = ?
+                 ))
                  AND t.date BETWEEN ? AND ?
-             ), 0) AS prev_spent_amount_cents
+             ), 0) AS hist_3m_total_cents
       FROM budgets b
       JOIN categories c ON b.category_id = c.id
       WHERE b.user_id = ?
@@ -80,11 +115,19 @@ export async function handleBudgets(
     const bindParams: any[] = [
       userId,
       userId,
+      weekStart,
+      weekEnd,
       startDate,
       endDate,
       userId,
       userId,
+      prevWeekStart,
+      prevWeekEnd,
       prevStartDate,
+      prevEndDate,
+      userId,
+      userId,
+      histStartDate,
       prevEndDate,
       userId,
     ];
@@ -126,17 +169,19 @@ export async function handleBudgets(
     }
 
     const currency = sanitizeCurrency(body.currency || "ARS");
-    const amountCents = Math.round(amount * 100);
+    const period = body.period === "weekly" ? "weekly" : "monthly";
+    const amountCents = Math.round((amount + Number.EPSILON) * 100);
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
     await env.DB.prepare(
-      `INSERT INTO budgets (id, user_id, category_id, currency, amount_cents)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO budgets (id, user_id, category_id, currency, period, amount_cents)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, category_id, currency) DO UPDATE SET
+         period = excluded.period,
          amount_cents = excluded.amount_cents,
          updated_at = datetime('now')`,
     )
-      .bind(id, userId, categoryId, currency, amountCents)
+      .bind(id, userId, categoryId, currency, period, amountCents)
       .run();
 
     const saved = await env.DB.prepare(

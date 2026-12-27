@@ -24,6 +24,7 @@ import {
 import { useAppTheme } from "@/theme/useAppTheme";
 import { useThemeStore } from "@/store/theme.store";
 import {
+  useCreateTransaction,
   useDeleteTransaction,
   useTransactions,
   useUpdateTransaction,
@@ -141,6 +142,7 @@ export default function LatestActivityScreen() {
   const { data: accountsData } = useAccounts();
   const { data: categoriesData } = useCategories();
   const { data: goalsData } = useGoals();
+  const createTxMutation = useCreateTransaction();
   const updateTxMutation = useUpdateTransaction();
   const deleteTxMutation = useDeleteTransaction();
 
@@ -1177,12 +1179,96 @@ export default function LatestActivityScreen() {
                     </Pressable>
                   ) : null}
 
-                  <View className="flex-row gap-2.5 pt-1">
+                  {/* Etiquetas, comprobante e historial de modificaciones */}
+                  {selectedTx.tags && selectedTx.tags.length > 0 && (
+                    <View className="flex-row flex-wrap gap-1.5">
+                      {selectedTx.tags.map((tg) => (
+                        <View
+                          key={tg}
+                          className="px-2.5 py-0.5 rounded-full bg-primary-600/15"
+                        >
+                          <Typography className="text-[11px] font-semibold text-primary-500">
+                            #{tg}
+                          </Typography>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+
+                  {selectedTx.receiptUri && (
+                    <View className="flex-row items-center gap-2 bg-surface-900 px-3 py-2 rounded-xl border border-surface-600/50">
+                      <MaterialCommunityIcons
+                        name="paperclip"
+                        size={15}
+                        color={colors.success[500]}
+                      />
+                      <Typography
+                        variant="caption"
+                        className="text-xs text-text-primary flex-1"
+                        numberOfLines={1}
+                      >
+                        Comprobante adjunto
+                      </Typography>
+                    </View>
+                  )}
+
+                  {selectedTx.editHistory && selectedTx.editHistory.length > 0 && (
+                    <View className="bg-surface-900 p-3 rounded-2xl border border-surface-600/50 gap-1">
+                      <Typography
+                        variant="caption"
+                        muted
+                        className="text-[10px] font-bold uppercase"
+                      >
+                        Historial de cambios ({selectedTx.editHistory.length})
+                      </Typography>
+                      {selectedTx.editHistory.slice(0, 3).map((entry, idx) => (
+                        <Typography
+                          key={`${entry.editedAt}-${idx}`}
+                          variant="caption"
+                          muted
+                          className="text-[11px]"
+                        >
+                          • {entry.editorName}: {entry.summary}
+                        </Typography>
+                      ))}
+                    </View>
+                  )}
+
+                  <View className="flex-row gap-2 pt-1">
                     <Button
                       title="Editar"
                       variant="secondary"
                       className="flex-1"
                       onPress={() => setIsEditing(true)}
+                    />
+                    <Button
+                      title="Duplicar"
+                      variant="secondary"
+                      className="flex-1"
+                      loading={createTxMutation.isPending}
+                      onPress={() => {
+                        const todayIso = new Date().toISOString().slice(0, 10);
+                        createTxMutation.mutate(
+                          {
+                            accountId: selectedTx.accountId,
+                            categoryId: selectedTx.categoryId,
+                            type: selectedTx.type,
+                            amount: selectedTx.amount,
+                            amountCents: selectedTx.amountCents,
+                            currency: selectedTx.currency,
+                            description: selectedTx.description,
+                            note: selectedTx.note,
+                            date: todayIso,
+                            toAccountId: selectedTx.toAccountId,
+                            toAmount: selectedTx.toAmount,
+                            goalId: selectedTx.goalId,
+                            tags: selectedTx.tags,
+                          },
+                          {
+                            onSuccess: () => setSelectedTx(null),
+                          },
+                        );
+                      }}
                     />
                     <Button
                       title="Eliminar"

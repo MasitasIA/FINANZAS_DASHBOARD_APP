@@ -3,7 +3,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Card, Typography } from "@/components/ui";
 import { useThemeStore } from "@/store/theme.store";
 import type { IconName, SavingsGoal } from "@/types";
-import { formatCurrency } from "@/utils/formatters";
+import { formatCurrency, parseSafeDate } from "@/utils/formatters";
 
 interface GoalCardProps {
   goal: SavingsGoal;
@@ -16,10 +16,10 @@ export function GoalCard({ goal, onPress }: GoalCardProps) {
     privacyMode
       ? `${goal.currency} ••••••`
       : formatCurrency(val, goal.currency);
-  const progress = Math.min(
-    (goal.currentAmount / goal.targetAmount) * 100,
-    100
-  );
+  const progress =
+    goal.targetAmount > 0
+      ? Math.min(Math.max((goal.currentAmount / goal.targetAmount) * 100, 0), 100)
+      : 0;
 
   return (
     <Pressable onPress={onPress} className="active:scale-95">
@@ -62,7 +62,7 @@ export function GoalCard({ goal, onPress }: GoalCardProps) {
             </View>
             {goal.deadline && (
               <Typography variant="caption">
-                {new Date(goal.deadline).toLocaleDateString("es-AR", {
+                {parseSafeDate(goal.deadline).toLocaleDateString("es-AR", {
                   month: "short",
                   year:  "numeric",
                 })}

@@ -15,7 +15,15 @@ import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useInstallments } from "@/hooks/useInstallments";
 import { useStatements } from "@/hooks/useStatements";
 import { useAppTheme } from "@/theme/useAppTheme";
-import { formatCurrency, parseSafeDate } from "@/utils/formatters";
+import { useThemeStore } from "@/store/theme.store";
+import {
+  formatCurrency,
+  formatMoneyPrivacy,
+  getLocalDateString,
+  parseSafeDate,
+} from "@/utils/formatters";
+import { computeCurrencyMetrics } from "@/utils/financial-metrics";
+import { buildCalendarProjection } from "@/utils/calendar-projection";
 import type { Currency } from "@/types";
 
 type FilterType = "all" | "expenses" | "incomes" | "cards";
@@ -71,6 +79,8 @@ const WEEKDAY_NAMES = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
 export default function CalendarScreen() {
   const { colors } = useAppTheme();
+  const privacyMode = useThemeStore((s) => s.privacyMode);
+  const preferredCurrency = useThemeStore((s) => s.defaultCurrency);
 
   // Fecha de referencia (hoy)
   const now = useMemo(() => new Date(), []);
@@ -81,6 +91,9 @@ export default function CalendarScreen() {
   // Fecha seleccionada en el calendario
   const [selectedYear, setSelectedYear] = useState(todayYear);
   const [selectedMonth, setSelectedMonth] = useState(todayMonth); // 0-indexed
+  const [selectedCurrency, setSelectedCurrency] = useState<Currency>(
+    preferredCurrency || "ARS",
+  );
   const [selectedFilter, setSelectedFilter] = useState<FilterType>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("agenda");
   const [selectedGridDay, setSelectedGridDay] = useState<number | null>(
@@ -388,9 +401,14 @@ export default function CalendarScreen() {
     colors.primary,
   ]);
 
-  // Filtrado de eventos por categoría rápida
+  // Filtrado de eventos por moneda seleccionada y categoría rápida
+  const currencyEvents = useMemo(
+    () => events.filter((e) => (e.currency || "ARS") === selectedCurrency),
+    [events, selectedCurrency],
+  );
+
   const filteredEvents = useMemo(() => {
-    return events.filter((e) => {
+    return currencyEvents.filter((e) => {
       if (selectedFilter === "expenses") {
         return e.type === "expense" || e.type === "installment";
       }
@@ -406,12 +424,17 @@ export default function CalendarScreen() {
       }
       return true;
     });
-  }, [events, selectedFilter]);
+  }, [currencyEvents, selectedFilter]);
 
-  // Totales consolidados del mes
+  // Totales consolidados del mes (evitando doble conteo entre card_due e installment)
   const totals = useMemo(() => {
     let income = 0;
     let expense = 0;
+    const cardsWithDue = new Set(
+      filteredEvents
+        .filter((e) => e.type === "card_due" && e.accountId)
+        .map((e) => e.accountId as string),
+    );
 
     filteredEvents.forEach((e) => {
       if (e.amount && e.amount > 0) {
@@ -419,8 +442,9 @@ export default function CalendarScreen() {
           income += e.amount;
         } else if (
           e.type === "expense" ||
-          e.type === "installment" ||
-          e.type === "card_due"
+          e.type === "card_due" ||
+          (e.type === "installment" &&
+            (!e.accountId || !cardsWithDue.has(e.accountId)))
         ) {
           expense += e.amount;
         }
@@ -429,6 +453,33 @@ export default function CalendarScreen() {
 
     return { income, expense, balance: income - expense };
   }, [filteredEvents]);
+
+  // Proyección de saldo diario acumulado, riesgo de saldo negativo y liquidez hasta próximo ingreso
+  const cashflowProjection = useMemo(() => {
+    const metrics = computeCurrencyMetrics(
+      selectedCurrency,
+      accounts,
+      [],
+      [],
+      now,
+    );
+    return buildCalendarProjection(
+      metrics.realBalanceCents,
+      currencyEvents.map((e) => ({
+        id: e.id,
+        date: e.dateStr,
+        title: e.title,
+        amount: e.amount ?? 0,
+        type: e.type,
+        isPaid: e.isPaid,
+        accountId: e.accountId,
+      })),
+      getLocalDateString(now),
+    );
+  }, [selectedCurrency, accounts, currencyEvents, now]);
+
+  const fmt = (val: number) =>
+    formatMoneyPrivacy(val, selectedCurrency, privacyMode);
 
   // Agrupación por día para vista Agenda
   const eventsByDay = useMemo(() => {
@@ -620,7 +671,7 @@ export default function CalendarScreen() {
               adjustsFontSizeToFit
               className="text-lg font-bold text-success-500 text-right shrink-0"
             >
-              +{formatCurrency(totals.income, "ARS")}
+              +{fmt(totals.income)}
             </Typography>
           </Card>
 
@@ -636,7 +687,7 @@ export default function CalendarScreen() {
               </View>
               <View className="flex-1">
                 <Typography className="text-sm font-semibold text-danger-500">
-                  Gastos y tarjetas
+                  Gastos y tarjetas ({selectedCurrency})
                 </Typography>
                 <Typography
                   variant="caption"
@@ -652,8 +703,112 @@ export default function CalendarScreen() {
               adjustsFontSizeToFit
               className="text-lg font-bold text-danger-500 text-right shrink-0"
             >
-              -{formatCurrency(totals.expense, "ARS")}
+              -{fmt(totals.expense)}
             </Typography>
+          </Card>
+
+          {/* Selector de moneda + Proyección de Liquidez y Riesgo de Saldo Negativo */}
+          <View className="flex-row items-center justify-between">
+            <Typography variant="label">Moneda proyectada</Typography>
+            <View className="flex-row gap-1.5">
+              {(["ARS", "USD", "EUR"] as const).map((c) => (
+                <Pressable
+                  key={c}
+                  onPress={() => setSelectedCurrency(c)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: selectedCurrency === c }}
+                  className={`px-2.5 py-1 rounded-lg border ${
+                    selectedCurrency === c
+                      ? "bg-primary-600 border-primary-600"
+                      : "bg-surface-800 border-surface-600"
+                  }`}
+                >
+                  <Typography
+                    className={`text-[11px] font-bold ${
+                      selectedCurrency === c
+                        ? "text-white"
+                        : "text-text-primary"
+                    }`}
+                  >
+                    {c}
+                  </Typography>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+
+          {cashflowProjection.hasNegativeRisk && (
+            <Card className="p-3.5 bg-danger-500/15 border border-danger-500/40 gap-1">
+              <View className="flex-row items-center gap-2">
+                <MaterialCommunityIcons
+                  name="alert-octagon-outline"
+                  size={18}
+                  color={colors.danger[500]}
+                />
+                <Typography className="text-xs font-bold text-danger-500">
+                  Riesgo de saldo negativo detectado
+                </Typography>
+              </View>
+              <Typography variant="caption" className="text-text-primary text-xs">
+                Tu saldo proyectado cae a{" "}
+                <Typography className="font-bold text-danger-500 text-xs">
+                  {fmt(cashflowProjection.minProjectedBalance)}
+                </Typography>{" "}
+                el {cashflowProjection.negativeRiskDates[0]} (faltante de{" "}
+                {fmt(cashflowProjection.maxShortfall)}).
+              </Typography>
+            </Card>
+          )}
+
+          <Card className="p-3.5 gap-2">
+            <View className="flex-row items-center justify-between">
+              <Typography className="text-xs font-bold text-text-primary">
+                Proyección de liquidez ({selectedCurrency})
+              </Typography>
+              <Typography variant="caption" muted className="text-[11px]">
+                Saldo hoy: {fmt(cashflowProjection.startingBalance)}
+              </Typography>
+            </View>
+            <View className="flex-row gap-2">
+              <View className="flex-1 bg-surface-700/60 p-2.5 rounded-xl">
+                <Typography variant="caption" muted className="text-[10px]">
+                  {cashflowProjection.daysUntilNextIncome !== null
+                    ? `Hasta ingreso (${cashflowProjection.daysUntilNextIncome}d)`
+                    : "Liquidez tras gastos"}
+                </Typography>
+                <Typography
+                  className={`text-sm font-bold ${
+                    cashflowProjection.liquidityBeforeNextIncome >= 0
+                      ? "text-success-500"
+                      : "text-danger-500"
+                  }`}
+                >
+                  {fmt(cashflowProjection.liquidityBeforeNextIncome)}
+                </Typography>
+              </View>
+              <View className="flex-1 bg-surface-700/60 p-2.5 rounded-xl">
+                <Typography variant="caption" muted className="text-[10px]">
+                  Saldo fin de período
+                </Typography>
+                <Typography
+                  className={`text-sm font-bold ${
+                    cashflowProjection.endingBalance >= 0
+                      ? "text-text-primary"
+                      : "text-danger-500"
+                  }`}
+                >
+                  {fmt(cashflowProjection.endingBalance)}
+                </Typography>
+              </View>
+            </View>
+            {cashflowProjection.safeDailyAllowance !== null && (
+              <Typography variant="caption" muted className="text-[11px]">
+                Margen diario seguro hasta el {cashflowProjection.nextIncomeDate}:{" "}
+                <Typography className="font-bold text-primary-500 text-[11px]">
+                  {fmt(cashflowProjection.safeDailyAllowance)}/día
+                </Typography>
+              </Typography>
+            )}
           </Card>
 
           {/* Balance neto */}

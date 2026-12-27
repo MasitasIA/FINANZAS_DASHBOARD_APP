@@ -4,7 +4,8 @@ import type { AuthenticatedUser } from "../types";
 const GOOGLE_JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
-let cachedJwks: { keys: any[]; expiresAt: number } | null = null;
+let cachedJwks: { keys: any[]; expiresAt: number; fetchedAt: number } | null = null;
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30_000;
 
 export function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64Url.length % 4)) % 4);
@@ -22,9 +23,13 @@ export function decodeJwtPart(part: string): any {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export async function getGoogleJwks(): Promise<any[]> {
+export async function getGoogleJwks(forceRefresh = false): Promise<any[]> {
   const now = Date.now();
-  if (cachedJwks && cachedJwks.expiresAt > now) {
+  if (
+    cachedJwks &&
+    cachedJwks.expiresAt > now &&
+    (!forceRefresh || now - cachedJwks.fetchedAt < JWKS_FORCE_REFRESH_COOLDOWN_MS)
+  ) {
     return cachedJwks.keys;
   }
   const res = await fetch(GOOGLE_JWKS_URL);
@@ -35,6 +40,7 @@ export async function getGoogleJwks(): Promise<any[]> {
   cachedJwks = {
     keys: data.keys || [],
     expiresAt: now + 1000 * 60 * 60, // 1 hora en caché
+    fetchedAt: now,
   };
   return cachedJwks.keys;
 }
@@ -55,14 +61,20 @@ export async function verifyFirebaseIdToken(
 
     const nowSec = Math.floor(Date.now() / 1000);
     if (!payload.exp || payload.exp < nowSec) return null;
+    if (payload.iat && payload.iat > nowSec + 300) return null;
     if (payload.aud !== projectId) return null;
     if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
       return null;
     }
     if (!payload.sub || typeof payload.sub !== "string") return null;
 
-    const keys = await getGoogleJwks();
-    const jwk = keys.find((k: any) => k.kid === header.kid);
+    let keys = await getGoogleJwks(false);
+    let jwk = keys.find((k: any) => k.kid === header.kid);
+    if (!jwk) {
+      // Rotación de claves de Google: forzar recarga una sola vez (con cooldown anti-amplificación)
+      keys = await getGoogleJwks(true);
+      jwk = keys.find((k: any) => k.kid === header.kid);
+    }
     if (!jwk) return null;
 
     const cryptoKey = await crypto.subtle.importKey(

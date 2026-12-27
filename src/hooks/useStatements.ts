@@ -47,7 +47,9 @@ export function usePayStatement() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: STATEMENTS_KEY });
       queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["account"] });
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["reports"] });
     },
   });
 }

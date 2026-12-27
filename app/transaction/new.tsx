@@ -11,7 +11,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Button, Card, Typography } from "@/components/ui";
+import * as DocumentPicker from "expo-document-picker";
+import { Button, Card, DatePickerInput, Typography } from "@/components/ui";
 import { useCreateTransaction } from "@/hooks/useTransactions";
 import { useCreateInstallment } from "@/hooks/useInstallments";
 import { useAccounts } from "@/hooks/useAccounts";
@@ -53,6 +54,31 @@ export default function NewTransactionScreen() {
   const [toAmountStr, setToAmountStr] = useState<string>("");
   const [installmentsCount, setInstallmentsCount] = useState<number>(1);
   const [cashPrice, setCashPrice] = useState<string>("");
+  const [txDate, setTxDate] = useState<string>(getLocalDateString());
+  const [tagsInput, setTagsInput] = useState<string>("");
+  const [receiptUri, setReceiptUri] = useState<string | null>(null);
+  const [receiptName, setReceiptName] = useState<string | null>(null);
+
+  const parsedTags = tagsInput
+    .split(",")
+    .map((t) => t.trim().replace(/^#+/, "").toLowerCase())
+    .filter(Boolean)
+    .slice(0, 8);
+
+  const handlePickReceipt = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ["image/*", "application/pdf"],
+        copyToCacheDirectory: false,
+      });
+      if (!res.canceled && res.assets && res.assets[0]) {
+        setReceiptUri(res.assets[0].uri);
+        setReceiptName(res.assets[0].name || "Comprobante");
+      }
+    } catch {
+      // Cancelado o no soportado
+    }
+  };
 
   const { rates } = useExchangeRates();
 
@@ -189,6 +215,7 @@ export default function NewTransactionScreen() {
           totalAmount: parsedAmount,
           cashPrice: isNaN(parsedCash) ? parsedAmount : parsedCash,
           installmentsCount,
+          firstDueDate: txDate,
           categoryId: selectedCat.id,
         },
         {
@@ -211,7 +238,9 @@ export default function NewTransactionScreen() {
         toAccountId: isTransfer ? (activeToAccountId ?? undefined) : undefined,
         categoryId: selectedCat.id,
         currency: activeCurrency,
-        date: getLocalDateString(),
+        date: txDate || getLocalDateString(),
+        tags: parsedTags.length > 0 ? parsedTags : undefined,
+        receiptUri: receiptUri ?? undefined,
       },
       {
         onSuccess: () => router.back(),
@@ -674,6 +703,80 @@ export default function NewTransactionScreen() {
               )}
             </View>
           )}
+
+          {/* ── Fecha, Etiquetas y Comprobante ──────────────── */}
+          <View className="gap-3">
+            <View className="gap-1.5">
+              <Typography variant="label">Fecha del movimiento</Typography>
+              <DatePickerInput
+                title="Fecha del movimiento"
+                value={txDate}
+                onChange={setTxDate}
+              />
+            </View>
+
+            <View className="gap-1.5">
+              <Typography variant="label">
+                Etiquetas (separadas por coma, opcional)
+              </Typography>
+              <TextInput
+                value={tagsInput}
+                onChangeText={setTagsInput}
+                placeholder="Ej. super, viaje, reembolsable"
+                placeholderTextColor={colors.text.muted}
+                className="bg-surface-800 border border-surface-600/70 rounded-2xl px-4 py-3 text-text-primary text-sm"
+              />
+              {parsedTags.length > 0 && (
+                <View className="flex-row flex-wrap gap-1.5 pt-0.5">
+                  {parsedTags.map((tg) => (
+                    <View
+                      key={tg}
+                      className="px-2.5 py-1 rounded-full bg-primary-600/15"
+                    >
+                      <Typography className="text-[11px] font-semibold text-primary-500">
+                        #{tg}
+                      </Typography>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+
+            <View className="flex-row items-center justify-between bg-surface-800 border border-surface-600/70 rounded-2xl px-4 py-3">
+              <View className="flex-row items-center gap-2.5 flex-1 mr-2">
+                <MaterialCommunityIcons
+                  name="paperclip"
+                  size={18}
+                  color={receiptUri ? colors.success[500] : colors.text.muted}
+                />
+                <Typography
+                  variant="caption"
+                  className="flex-1 text-text-primary"
+                  numberOfLines={1}
+                >
+                  {receiptName ? receiptName : "Adjuntar comprobante (opcional)"}
+                </Typography>
+              </View>
+              {receiptUri ? (
+                <Pressable
+                  onPress={() => {
+                    setReceiptUri(null);
+                    setReceiptName(null);
+                  }}
+                >
+                  <Typography className="text-xs font-bold text-danger-500">
+                    Quitar
+                  </Typography>
+                </Pressable>
+              ) : (
+                <Pressable onPress={handlePickReceipt}>
+                  <Typography className="text-xs font-bold text-primary-500">
+                    Adjuntar
+                  </Typography>
+                </Pressable>
+              )}
+            </View>
+          </View>
 
           {/* ── Guardar ──────────────────────────────────────── */}
           <Button

@@ -545,6 +545,16 @@ export async function handleGoals(
 
   if (path.startsWith("/goals/") && method === "DELETE") {
     const id = sanitizeIdentifier(path.split("/")[2]);
+    // Verificar propiedad antes de ejecutar cualquier borrado (protege shared_audit_logs)
+    const owned = await env.DB.prepare(
+      "SELECT id FROM savings_goals WHERE id = ? AND user_id = ?",
+    )
+      .bind(id, userId)
+      .first();
+    if (!owned) {
+      return error("Meta no encontrada o no eres el propietario", 404);
+    }
+
     await env.DB.batch([
       env.DB.prepare(
         "DELETE FROM shared_members WHERE resource_type = 'goal' AND resource_id = ? AND owner_id = ?",

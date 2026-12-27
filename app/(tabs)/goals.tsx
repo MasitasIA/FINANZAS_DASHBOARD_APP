@@ -18,6 +18,7 @@ export default function GoalsScreen() {
   const goals = data?.data ?? [];
 
   const active = goals.filter((g) => g.status === "active");
+  const paused = goals.filter((g) => g.status === "paused");
   const completed = goals.filter((g) => g.status === "completed");
 
   return (
@@ -83,6 +84,10 @@ export default function GoalsScreen() {
               ? [{ id: "__active", _section: true, label: "Activas" }]
               : []),
             ...active,
+            ...(paused.length > 0
+              ? [{ id: "__paused", _section: true, label: "Pausadas" }]
+              : []),
+            ...paused,
             ...(completed.length > 0
               ? [{ id: "__completed", _section: true, label: "Completadas" }]
               : []),

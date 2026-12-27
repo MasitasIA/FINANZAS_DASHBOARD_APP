@@ -87,15 +87,23 @@ CREATE TABLE IF NOT EXISTS transactions (
   category_name_snapshot TEXT,
   category_icon_snapshot TEXT,
   category_color_snapshot TEXT,
+  tags          TEXT,
+  receipt_uri   TEXT,
+  splits        TEXT,
+  edit_history  TEXT,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX IF NOT EXISTS idx_transactions_user    ON transactions(user_id, date DESC);
-CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id);
-CREATE INDEX IF NOT EXISTS idx_transactions_date    ON transactions(date DESC);
-CREATE INDEX IF NOT EXISTS idx_transactions_type    ON transactions(type);
-CREATE INDEX IF NOT EXISTS idx_transactions_goal    ON transactions(goal_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_user         ON transactions(user_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_account      ON transactions(account_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_account_date ON transactions(account_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_to_account   ON transactions(to_account_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_category     ON transactions(category_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_installment  ON transactions(installment_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_date         ON transactions(date DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_type         ON transactions(type);
+CREATE INDEX IF NOT EXISTS idx_transactions_goal         ON transactions(goal_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency ON transactions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 
 -- ── Metas de ahorro ───────────────────────────────────────────────────────────
@@ -142,6 +150,7 @@ CREATE TABLE IF NOT EXISTS recurring_expenses (
 );
 
 CREATE INDEX IF NOT EXISTS idx_recurring_expenses_user ON recurring_expenses(user_id, due_day ASC);
+CREATE INDEX IF NOT EXISTS idx_recurring_due_active    ON recurring_expenses(is_active, is_variable, due_date);
 
 -- ── Tarjetas de Crédito: Compras en Cuotas ───────────────────────────────────
 CREATE TABLE IF NOT EXISTS credit_card_installments (
@@ -203,12 +212,13 @@ CREATE TABLE IF NOT EXISTS statement_payments (
 
 CREATE INDEX IF NOT EXISTS idx_statement_payments_stmt ON statement_payments(statement_id, date DESC);
 
--- ── Presupuestos Mensuales por Categoría ──────────────────────────────────────
+-- ── Presupuestos Mensuales y Semanales por Categoría ──────────────────────────
 CREATE TABLE IF NOT EXISTS budgets (
   id           TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
   user_id      TEXT    NOT NULL DEFAULT 'legacy',
   category_id  TEXT    NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
   currency     TEXT    NOT NULL DEFAULT 'ARS' CHECK (currency IN ('ARS','USD','EUR')),
+  period       TEXT    NOT NULL DEFAULT 'monthly' CHECK (period IN ('monthly','weekly')),
   amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
   created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at   TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -216,6 +226,42 @@ CREATE TABLE IF NOT EXISTS budgets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_budgets_user ON budgets(user_id, currency);
+
+-- ── Patrimonio e Inversiones (Activos, Pasivos e Inversiones) ────────────────
+CREATE TABLE IF NOT EXISTS net_worth_items (
+  id                  TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  user_id             TEXT    NOT NULL,
+  kind                TEXT    NOT NULL CHECK (kind IN ('asset','liability','investment')),
+  name                TEXT    NOT NULL,
+  category            TEXT    NOT NULL DEFAULT 'other',
+  ticker              TEXT,
+  quantity            REAL,
+  avg_cost_cents      INTEGER,
+  current_value_cents INTEGER NOT NULL DEFAULT 0,
+  currency            TEXT    NOT NULL DEFAULT 'ARS' CHECK (currency IN ('ARS','USD','EUR')),
+  notes               TEXT,
+  created_at          TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at          TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_net_worth_items_user ON net_worth_items(user_id, kind);
+
+-- ── Evolución Histórica del Patrimonio (Snapshots multidivisa) ───────────────
+CREATE TABLE IF NOT EXISTS net_worth_snapshots (
+  id                      TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  user_id                 TEXT    NOT NULL,
+  snapshot_date           TEXT    NOT NULL,
+  base_currency           TEXT    NOT NULL DEFAULT 'ARS' CHECK (base_currency IN ('ARS','USD','EUR')),
+  total_assets_cents      INTEGER NOT NULL DEFAULT 0,
+  total_liabilities_cents INTEGER NOT NULL DEFAULT 0,
+  net_worth_cents         INTEGER NOT NULL DEFAULT 0,
+  usd_rate                REAL,
+  eur_rate                REAL,
+  created_at              TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, snapshot_date, base_currency)
+);
+
+CREATE INDEX IF NOT EXISTS idx_net_worth_snapshots_user ON net_worth_snapshots(user_id, snapshot_date DESC);
 
 -- ── Configuración por usuario (hora de aviso para montos variables + tema y color) ────
 -- theme: 'light' (por defecto) | 'dark'
@@ -228,6 +274,7 @@ CREATE TABLE IF NOT EXISTS user_settings (
   reminder_time  TEXT NOT NULL DEFAULT '09:00',
   theme          TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
   accent_theme   TEXT NOT NULL DEFAULT 'crimson' CHECK (accent_theme IN ('crimson', 'ocean', 'emerald', 'violet', 'amber', 'rose')),
+  base_currency  TEXT NOT NULL DEFAULT 'ARS' CHECK (base_currency IN ('ARS', 'USD', 'EUR')),
   simulator_data TEXT,
   updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -334,6 +381,7 @@ BEGIN
                                   ELSE 0
                                 END) / 100.0,
          status               = CASE
+                                  WHEN status = 'paused' THEN 'paused'
                                   WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
                                     WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                                     WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
@@ -394,6 +442,7 @@ BEGIN
                                   ELSE 0
                                 END) / 100.0,
          status               = CASE
+                                  WHEN status = 'paused' THEN 'paused'
                                   WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
                                     WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                                     WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
@@ -451,6 +500,16 @@ BEGIN
                                   WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
                                   ELSE 0
                                 END) / 100.0,
+         status               = CASE
+                                  WHEN status = 'paused' THEN 'paused'
+                                  WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) - CASE
+                                    WHEN OLD.type IN ('expense', 'transfer') THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                                    WHEN OLD.type = 'income' AND OLD.category_id != 'cat-savings' THEN COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                                    WHEN OLD.type = 'income' AND OLD.category_id = 'cat-savings' THEN -COALESCE(OLD.to_amount_cents, OLD.amount_cents, CAST(ROUND(COALESCE(OLD.to_amount, OLD.amount) * 100) AS INTEGER))
+                                    ELSE 0
+                                  END) >= COALESCE(target_amount_cents, CAST(ROUND(target_amount * 100) AS INTEGER)) THEN 'completed'
+                                  ELSE 'active'
+                                END,
          updated_at           = datetime('now')
   WHERE  id = OLD.goal_id
     AND  OLD.goal_id IS NOT NULL;
@@ -495,6 +554,7 @@ BEGIN
                                   ELSE 0
                                 END) / 100.0,
          status               = CASE
+                                  WHEN status = 'paused' THEN 'paused'
                                   WHEN (COALESCE(current_amount_cents, CAST(ROUND(current_amount * 100) AS INTEGER)) + CASE
                                     WHEN NEW.type IN ('expense', 'transfer') THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))
                                     WHEN NEW.type = 'income' AND NEW.category_id != 'cat-savings' THEN COALESCE(NEW.to_amount_cents, NEW.amount_cents, CAST(ROUND(COALESCE(NEW.to_amount, NEW.amount) * 100) AS INTEGER))

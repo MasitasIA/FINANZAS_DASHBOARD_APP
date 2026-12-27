@@ -41,6 +41,16 @@ export function toCamelCaseAccount(row: any) {
   };
 }
 
+function parseJsonArraySafe<T = any>(raw: unknown): T[] | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function toCamelCaseTransaction(row: any) {
   if (!row) return null;
   const amountCents =
@@ -80,6 +90,10 @@ export function toCamelCaseTransaction(row: any) {
     installmentsTotal: row.installments_total ?? undefined,
     statementId: row.statement_id ?? undefined,
     idempotencyKey: row.idempotency_key ?? undefined,
+    tags: parseJsonArraySafe<string>(row.tags),
+    receiptUri: row.receipt_uri ?? null,
+    splits: parseJsonArraySafe(row.splits),
+    editHistory: parseJsonArraySafe(row.edit_history),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -189,6 +203,12 @@ export function toCamelCaseBudget(row: any) {
       : Math.round((Number(row.amount) || 0) * 100);
   const spentCents = Number(row.spent_amount_cents ?? 0);
   const prevSpentCents = Number(row.prev_spent_amount_cents ?? 0);
+  const hist3mTotalCents = Number(row.hist_3m_total_cents ?? 0);
+  const period = row.period === "weekly" ? "weekly" : "monthly";
+  const historicalAvgCents =
+    hist3mTotalCents > 0
+      ? Math.round(hist3mTotalCents / (period === "weekly" ? 12 : 3))
+      : 0;
   const pct =
     amountCents > 0 ? Math.round((spentCents / amountCents) * 100) : 0;
   const momChangePercent =
@@ -206,12 +226,15 @@ export function toCamelCaseBudget(row: any) {
     categoryIcon: row.category_icon ?? undefined,
     categoryColor: row.category_color ?? undefined,
     currency: row.currency,
+    period,
     amount: amountCents / 100,
     amountCents,
     spentAmount: spentCents / 100,
     spentAmountCents: spentCents,
     previousSpentAmount: prevSpentCents / 100,
     previousSpentAmountCents: prevSpentCents,
+    historicalAvgAmount: historicalAvgCents / 100,
+    historicalAvgCents,
     momChangePercent,
     percentage: pct,
     createdAt: row.created_at,
@@ -319,7 +342,7 @@ export async function enrichResourcesWithShared(
     list.push({
       userId: m.user_id,
       displayName: m.display_name || "Usuario",
-      role: m.role === "owner" ? "owner" : "editor",
+      role: m.role === "owner" ? "owner" : m.role === "viewer" ? "viewer" : "editor",
       joinedAt: m.created_at,
     });
     membersByResource.set(m.resource_id, list);
@@ -341,10 +364,10 @@ export async function enrichResourcesWithShared(
 
 export function generateShareInviteCode(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = new Uint8Array(4);
+  const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
   let suffix = "";
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     suffix += alphabet[bytes[i] % alphabet.length];
   }
   return `UNPO-${suffix}`;

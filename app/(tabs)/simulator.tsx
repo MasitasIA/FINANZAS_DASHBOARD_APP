@@ -40,6 +40,7 @@ import {
 import {
   formatCurrency,
   formatMoneyInput,
+  getMonthlyEquivalent,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
@@ -99,7 +100,7 @@ export default function BudgetSimulatorScreen() {
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
 
   const { data: recurringData } = useRecurringExpenses();
-  const { data: installmentsData } = useInstallments("active");
+  const { data: installmentsData } = useInstallments();
   const { data: accountsData } = useAccounts();
   const {
     rates,
@@ -253,7 +254,7 @@ export default function BudgetSimulatorScreen() {
       .map((r) => ({
         sourceId: `rec:${r.id}`,
         name: r.name,
-        amount: r.amount,
+        amount: Math.round(getMonthlyEquivalent(r.amount, r.frequency) * 100) / 100,
         currency: r.currency || "ARS",
       }));
 
@@ -262,21 +263,23 @@ export default function BudgetSimulatorScreen() {
       .map((r) => ({
         sourceId: `rec:${r.id}`,
         name: r.name,
-        amount: r.amount,
+        amount: Math.round(getMonthlyEquivalent(r.amount, r.frequency) * 100) / 100,
         currency: r.currency || "ARS",
         tag: "fixed",
       }));
 
-    (installmentsData?.data ?? []).forEach((inst) => {
-      const cardCurrency = accountCurrencyMap.get(inst.accountId) ?? "ARS";
-      expToImport.push({
-        sourceId: `inst:${inst.id}`,
-        name: `Cuota: ${inst.description}`,
-        amount: inst.installmentAmount,
-        currency: cardCurrency,
-        tag: "fixed",
+    (installmentsData?.data ?? [])
+      .filter((inst) => inst.status === "active")
+      .forEach((inst) => {
+        const cardCurrency = accountCurrencyMap.get(inst.accountId) ?? "ARS";
+        expToImport.push({
+          sourceId: `inst:${inst.id}`,
+          name: `Cuota: ${inst.description}`,
+          amount: inst.installmentAmount,
+          currency: cardCurrency,
+          tag: "fixed",
+        });
       });
-    });
 
     if (incToImport.length === 0 && expToImport.length === 0) {
       setImportFeedback("No tienes fijos ni cuotas activas para importar.");

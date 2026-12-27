@@ -18,10 +18,16 @@ import { useCategories } from "@/hooks/useCategories";
 import {
   formatCurrency,
   formatMoneyInput,
+  formatMoneyPrivacy,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
-import type { Currency } from "@/types";
+import {
+  analyzeBudgetBurnRate,
+  detectBudgetAnomalies,
+  generateBudgetRecommendations,
+} from "@/utils/smart-budgets";
+import type { BudgetPeriod, Currency } from "@/types";
 
 const CURRENCIES: Currency[] = ["ARS", "USD", "EUR"];
 const MONTH_NAMES = [
@@ -43,6 +49,7 @@ export default function BudgetsScreen() {
   const { colors } = useAppTheme();
   const toggleSidebar = useThemeStore((s) => s.toggleSidebar);
   const preferredCurrency = useThemeStore((s) => s.defaultCurrency);
+  const privacyMode = useThemeStore((s) => s.privacyMode);
 
   const now = useMemo(() => new Date(), []);
   const [selectedYear, setSelectedYear] = useState(now.getFullYear());
@@ -51,6 +58,7 @@ export default function BudgetsScreen() {
   const [showModal, setShowModal] = useState(false);
   const [selectedCatId, setSelectedCatId] = useState("");
   const [amountStr, setAmountStr] = useState("");
+  const [selectedPeriod, setSelectedPeriod] = useState<BudgetPeriod>("monthly");
 
   const { data: budgetsData, isLoading } = useBudgets(
     currency,
@@ -108,13 +116,34 @@ export default function BudgetsScreen() {
     return { totalLimit, totalSpent, pct };
   }, [budgets]);
 
+  // Inteligencia de presupuestos: burn-rate predictivo, anomalías y recomendaciones históricas
+  const predictiveAlerts = useMemo(() => {
+    if (!isCurrentPeriod) return [];
+    return budgets
+      .map((b) => analyzeBudgetBurnRate(b, now))
+      .filter((a) => a.riskLevel === "danger" || a.projectedOverrunCents > 0);
+  }, [budgets, isCurrentPeriod, now]);
+
+  const budgetAnomalies = useMemo(
+    () => detectBudgetAnomalies(budgets),
+    [budgets],
+  );
+
+  const budgetRecommendations = useMemo(
+    () => generateBudgetRecommendations(budgets),
+    [budgets],
+  );
+
+  const fmt = (val: number) => formatMoneyPrivacy(val, currency, privacyMode);
+
   const handleOpenModal = (catId?: string, currentAmount?: number) => {
     const fallbackId = catId || expenseCategories[0]?.id || "";
     setSelectedCatId(fallbackId);
+    const existing = budgets.find((b) => b.categoryId === fallbackId);
+    setSelectedPeriod(existing?.period === "weekly" ? "weekly" : "monthly");
     if (currentAmount !== undefined) {
       setAmountStr(numberToMoneyInput(currentAmount));
     } else {
-      const existing = budgets.find((b) => b.categoryId === fallbackId);
       setAmountStr(existing ? numberToMoneyInput(existing.amount) : "");
     }
     setShowModal(true);
@@ -128,6 +157,7 @@ export default function BudgetsScreen() {
     setBudgetMutation.mutate(
       {
         categoryId: selectedCatId,
+        period: selectedPeriod,
         currency,
         amount: parsed,
       },
@@ -268,9 +298,9 @@ export default function BudgetsScreen() {
                 Consumo global del mes ({currency})
               </Typography>
               <Typography variant="h2" className="mt-0.5">
-                {formatCurrency(totals.totalSpent, currency)}{" "}
+                {fmt(totals.totalSpent)}{" "}
                 <Typography variant="caption" muted>
-                  / {formatCurrency(totals.totalLimit, currency)}
+                  / {fmt(totals.totalLimit)}
                 </Typography>
               </Typography>
             </View>
@@ -310,6 +340,105 @@ export default function BudgetsScreen() {
             />
           </View>
         </Card>
+
+        {/* Alertas predictivas de ritmo de gasto (Burn-Rate) */}
+        {predictiveAlerts.length > 0 && (
+          <Card className="p-3.5 mb-4 gap-2 bg-warning-500/10 border border-warning-500/30">
+            <View className="flex-row items-center gap-2">
+              <MaterialCommunityIcons
+                name="trending-up"
+                size={18}
+                color={colors.warning[500]}
+              />
+              <Typography className="text-xs font-bold text-warning-500">
+                Alerta predictiva de ritmo de gasto
+              </Typography>
+            </View>
+            {predictiveAlerts.slice(0, 3).map((al) => (
+              <Typography
+                key={al.budgetId}
+                variant="caption"
+                className="text-text-primary text-xs"
+              >
+                • <Typography className="font-bold text-xs">{al.categoryName}</Typography>: al ritmo actual cerrarías en{" "}
+                <Typography className="font-bold text-danger-500 text-xs">
+                  {fmt(al.projectedTotal)} ({al.projectedPercentage}%)
+                </Typography>
+                {al.projectedOverrun > 0 ? ` (+${fmt(al.projectedOverrun)} exceso)` : ""}
+              </Typography>
+            ))}
+          </Card>
+        )}
+
+        {/* Anomalías de gasto inusual */}
+        {budgetAnomalies.length > 0 && (
+          <Card className="p-3.5 mb-4 gap-2 bg-danger-500/10 border border-danger-500/30">
+            <View className="flex-row items-center gap-2">
+              <MaterialCommunityIcons
+                name="alert-decagram-outline"
+                size={18}
+                color={colors.danger[500]}
+              />
+              <Typography className="text-xs font-bold text-danger-500">
+                Aumentos inusuales detectados
+              </Typography>
+            </View>
+            {budgetAnomalies.slice(0, 2).map((an) => (
+              <Typography
+                key={an.budgetId}
+                variant="caption"
+                className="text-text-primary text-xs"
+              >
+                • <Typography className="font-bold text-xs">{an.categoryName}</Typography>: {an.reason} ({fmt(an.spentAmount)} vs base {fmt(an.baselineAmount)})
+              </Typography>
+            ))}
+          </Card>
+        )}
+
+        {/* Recomendaciones basadas en historial (1 toque para aplicar) */}
+        {budgetRecommendations.length > 0 && (
+          <Card className="p-3.5 mb-4 gap-2.5 border border-primary-500/25">
+            <View className="flex-row items-center gap-2">
+              <MaterialCommunityIcons
+                name="lightbulb-on-outline"
+                size={18}
+                color={colors.primary[500]}
+              />
+              <Typography className="text-xs font-bold text-primary-500">
+                Sugerencias según tu historial (3 meses)
+              </Typography>
+            </View>
+            {budgetRecommendations.slice(0, 2).map((rec) => (
+              <View
+                key={rec.budgetId}
+                className="flex-row items-center justify-between gap-2 pt-1 border-t border-surface-600/30"
+              >
+                <View className="flex-1">
+                  <Typography className="text-xs font-semibold text-text-primary">
+                    {rec.categoryName}: sugerido {fmt(rec.recommendedBudget)}
+                  </Typography>
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Promedio real: {fmt(rec.historicalAvg)}
+                  </Typography>
+                </View>
+                <Pressable
+                  onPress={() =>
+                    setBudgetMutation.mutate({
+                      categoryId: rec.categoryId,
+                      currency: rec.currency,
+                      amount: rec.recommendedBudget,
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-primary-600/15"
+                >
+                  <Typography className="text-xs font-bold text-primary-500">
+                    Aplicar
+                  </Typography>
+                </Pressable>
+              </View>
+            ))}
+          </Card>
+        )}
 
         {/* Lista de presupuestos */}
         {isLoading ? (
@@ -502,9 +631,9 @@ export default function BudgetsScreen() {
           >
             <View className="flex-row items-center justify-between">
               <View>
-                <Typography variant="h3">Presupuesto mensual</Typography>
+                <Typography variant="h3">Configurar presupuesto</Typography>
                 <Typography variant="caption" muted className="text-xs">
-                  Establece un límite de gasto en {currency}
+                  Establece un límite {selectedPeriod === "weekly" ? "semanal" : "mensual"} en {currency}
                 </Typography>
               </View>
               <Pressable
@@ -517,6 +646,31 @@ export default function BudgetsScreen() {
                   color={colors.text.secondary}
                 />
               </Pressable>
+            </View>
+
+            {/* Período: Mensual vs Semanal */}
+            <View className="flex-row gap-2">
+              {(["monthly", "weekly"] as const).map((p) => (
+                <Pressable
+                  key={p}
+                  onPress={() => setSelectedPeriod(p)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: selectedPeriod === p }}
+                  className={`flex-1 py-2 rounded-xl border items-center ${
+                    selectedPeriod === p
+                      ? "bg-primary-600 border-primary-600"
+                      : "bg-surface-700/60 border-surface-600"
+                  }`}
+                >
+                  <Typography
+                    className={`text-xs font-bold ${
+                      selectedPeriod === p ? "text-white" : "text-text-primary"
+                    }`}
+                  >
+                    {p === "monthly" ? "Mensual" : "Semanal"}
+                  </Typography>
+                </Pressable>
+              ))}
             </View>
 
             <View className="gap-1.5">

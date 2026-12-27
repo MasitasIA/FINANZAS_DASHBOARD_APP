@@ -176,6 +176,20 @@ export default function TabLayout() {
             ),
           }}
         />
+        <Tabs.Screen
+          name="networth"
+          options={{
+            title: "Patrimonio",
+            tabBarItemStyle: { display: "none" },
+            tabBarIcon: ({ color, size }) => (
+              <MaterialCommunityIcons
+                name="chart-areaspline"
+                size={size}
+                color={color as string}
+              />
+            ),
+          }}
+        />
       </Tabs>
     </AppSidebarWrapper>
   );

@@ -151,14 +151,26 @@ export function getLocalDateString(date: Date = new Date()): string {
 }
 
 /**
+ * Formatea un monto respetando el modo privacidad (oculta importes con ••••••).
+ */
+export function formatMoneyPrivacy(
+  amount: number,
+  currency: Currency = "ARS",
+  privacyMode = false,
+): string {
+  if (privacyMode) return `${currency} ••••••`;
+  return formatCurrency(amount, currency);
+}
+
+/**
  * Calcula el equivalente mensual unificado de un monto recurrente (mensual, anual o semanal).
- * Usa 52/12 (~4.3333) semanas por mes para consistencia entre reportes y automáticos.
+ * Usa 52/12 (~4.3333) semanas por mes para consistencia entre reportes, simulador y automáticos.
  */
 export function getMonthlyEquivalent(
   amount: number,
   frequency: "monthly" | "yearly" | "weekly" = "monthly",
 ): number {
-  if (frequency === "weekly") return amount * 4.33;
+  if (frequency === "weekly") return amount * (52 / 12);
   if (frequency === "yearly") return amount / 12;
   return amount;
 }

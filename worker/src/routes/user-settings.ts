@@ -1,7 +1,6 @@
 import { error, success } from "../lib/response";
 import {
   sanitizeText,
-  sanitizeIdentifier,
   sanitizeColor,
   sanitizeCurrency,
   sanitizeAmount,
@@ -91,7 +90,7 @@ export function sanitizeSimulatorData(
       const name =
         sanitizeText(item?.name, 80) ||
         (kind === "income" ? "Ingreso simulado" : "Gasto simulado");
-      const amount = sanitizeAmount(item?.amount, false, true) ?? 0;
+      const amount = sanitizeAmount(item?.amount, true, false) ?? 0;
       const itemCurr = sanitizeCurrency(item?.currency || currency);
       const enabled = item?.enabled !== false;
       const color = sanitizeColor(
@@ -151,6 +150,7 @@ export async function handleUserSettings(
       reminderTime: row ? String(row.reminder_time || "09:00") : "09:00",
       theme: sanitizeTheme(row?.theme) ?? "light",
       accentTheme: sanitizeAccentTheme(row?.accent_theme) ?? "crimson",
+      baseCurrency: sanitizeCurrency(row?.base_currency || "ARS"),
       simulatorData: parseStoredSimulatorData(row?.simulator_data),
       updatedAt: row
         ? String(row.updated_at)
@@ -168,10 +168,17 @@ export async function handleUserSettings(
     const hasReminder = parsed.data?.reminderTime !== undefined;
     const hasTheme = parsed.data?.theme !== undefined;
     const hasAccent = parsed.data?.accentTheme !== undefined;
+    const hasBaseCurrency = parsed.data?.baseCurrency !== undefined;
     const hasSimulator = parsed.data?.simulatorData !== undefined;
-    if (!hasReminder && !hasTheme && !hasAccent && !hasSimulator) {
+    if (
+      !hasReminder &&
+      !hasTheme &&
+      !hasAccent &&
+      !hasBaseCurrency &&
+      !hasSimulator
+    ) {
       return error(
-        "Debes enviar reminderTime, theme, accentTheme y/o simulatorData",
+        "Debes enviar reminderTime, theme, accentTheme, baseCurrency y/o simulatorData",
         400,
       );
     }
@@ -215,14 +222,19 @@ export async function handleUserSettings(
       simulatorDataJson = JSON.stringify(cleanSim);
     }
 
+    const baseCurrency = hasBaseCurrency
+      ? sanitizeCurrency(parsed.data?.baseCurrency)
+      : null;
+
     // Los campos no enviados (null) conservan su valor actual / por defecto
     await env.DB.prepare(
-      `INSERT INTO user_settings (user_id, reminder_time, theme, accent_theme, simulator_data, updated_at)
-       VALUES (?, COALESCE(?, '09:00'), COALESCE(?, 'light'), COALESCE(?, 'crimson'), ?, datetime('now'))
+      `INSERT INTO user_settings (user_id, reminder_time, theme, accent_theme, base_currency, simulator_data, updated_at)
+       VALUES (?, COALESCE(?, '09:00'), COALESCE(?, 'light'), COALESCE(?, 'crimson'), COALESCE(?, 'ARS'), ?, datetime('now'))
        ON CONFLICT(user_id) DO UPDATE SET
          reminder_time  = COALESCE(?, user_settings.reminder_time),
          theme          = COALESCE(?, user_settings.theme),
          accent_theme   = COALESCE(?, user_settings.accent_theme),
+         base_currency  = COALESCE(?, user_settings.base_currency),
          simulator_data = COALESCE(?, user_settings.simulator_data),
          updated_at     = datetime('now')`,
     )
@@ -231,10 +243,12 @@ export async function handleUserSettings(
         reminderTime,
         theme,
         accentTheme,
+        baseCurrency,
         simulatorDataJson,
         reminderTime,
         theme,
         accentTheme,
+        baseCurrency,
         simulatorDataJson,
       )
       .run();
@@ -253,6 +267,9 @@ export async function handleUserSettings(
       theme: sanitizeTheme(updated?.theme) ?? theme ?? "light",
       accentTheme:
         sanitizeAccentTheme(updated?.accent_theme) ?? accentTheme ?? "crimson",
+      baseCurrency: sanitizeCurrency(
+        updated?.base_currency ?? baseCurrency ?? "ARS",
+      ),
       simulatorData: parseStoredSimulatorData(updated?.simulator_data),
       updatedAt: updated
         ? String(updated.updated_at)

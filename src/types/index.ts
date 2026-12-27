@@ -101,6 +101,19 @@ export interface CreateCategoryPayload {
 
 // ─── Transaction ─────────────────────────────────────────────────────────────
 
+export interface TransactionSplit {
+  categoryId: string;
+  amount: number;
+  amountCents: number;
+  note?: string;
+}
+
+export interface TransactionEditEntry {
+  editedAt: string;
+  editorName: string;
+  summary: string;
+}
+
 export interface Transaction {
   id: string;
   userId?: string;
@@ -134,6 +147,11 @@ export interface Transaction {
   categoryNameSnapshot?: string;
   categoryIconSnapshot?: string;
   categoryColorSnapshot?: string;
+  // Etiquetas personalizadas, comprobante, división por categorías e historial de cambios
+  tags?: string[];
+  receiptUri?: string | null;
+  splits?: TransactionSplit[];
+  editHistory?: TransactionEditEntry[];
 }
 
 // ─── Savings Goal ────────────────────────────────────────────────────────────
@@ -280,11 +298,15 @@ export interface PrepayInstallmentResponse {
 export interface PayStatementPayload {
   amount: number;
   fromAccountId: string; // Cuenta de débito/efectivo de donde sale el pago
+  fromAmount?: number; // Monto en la moneda de la cuenta origen cuando difiere de la tarjeta
   date?: string;
   note?: string;
+  idempotencyKey?: string;
 }
 
-// ─── Presupuestos Mensuales ──────────────────────────────────────────────────
+// ─── Presupuestos Inteligentes (Mensuales y Semanales) ───────────────────────
+
+export type BudgetPeriod = "monthly" | "weekly";
 
 export interface Budget {
   id: string;
@@ -294,12 +316,15 @@ export interface Budget {
   categoryIcon?: string;
   categoryColor?: string;
   currency: Currency;
+  period?: BudgetPeriod;
   amount: number;
   amountCents: number;
   spentAmount?: number;
   spentAmountCents?: number;
   previousSpentAmount?: number;
   previousSpentAmountCents?: number;
+  historicalAvgAmount?: number;
+  historicalAvgCents?: number;
   momChangePercent?: number | null;
   percentage?: number;
   createdAt: string;
@@ -309,7 +334,45 @@ export interface Budget {
 export interface SetBudgetPayload {
   categoryId: string;
   currency?: Currency;
+  period?: BudgetPeriod;
   amount: number;
+}
+
+// ─── Patrimonio e Inversiones ────────────────────────────────────────────────
+
+export type NetWorthItemKind = "asset" | "liability" | "investment";
+
+export interface NetWorthItem {
+  id: string;
+  userId?: string;
+  kind: NetWorthItemKind;
+  name: string;
+  category: string;
+  ticker?: string | null;
+  quantity?: number | null;
+  avgCost?: number | null;
+  avgCostCents?: number | null;
+  currentValue: number;
+  currentValueCents: number;
+  currency: Currency;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NetWorthSnapshot {
+  id: string;
+  snapshotDate: string; // YYYY-MM-DD
+  baseCurrency: Currency;
+  totalAssets: number;
+  totalAssetsCents: number;
+  totalLiabilities: number;
+  totalLiabilitiesCents: number;
+  netWorth: number;
+  netWorthCents: number;
+  usdRate?: number | null;
+  eurRate?: number | null;
+  createdAt: string;
 }
 
 // ─── Reportes ────────────────────────────────────────────────────────────────
@@ -441,6 +504,7 @@ export interface UserSettings {
   reminderTime: string; // Hora preferida del usuario "HH:mm" (ej: "09:00")
   theme: ThemeMode; // Modo claro/oscuro elegido por el usuario (por defecto "light")
   accentTheme?: AccentTheme; // Paleta de colores elegida por el usuario (por defecto "crimson")
+  baseCurrency?: Currency; // Moneda base consolidada para Patrimonio Neto
   simulatorData?: SimulatorCloudData | null; // Presupuesto simulado sincronizado en la nube
   updatedAt: string;
 }
@@ -449,7 +513,7 @@ export interface UserSettings {
 export type UserSettingsPatch = Partial<
   Pick<
     UserSettings,
-    "reminderTime" | "theme" | "accentTheme" | "simulatorData"
+    "reminderTime" | "theme" | "accentTheme" | "baseCurrency" | "simulatorData"
   >
 >;
 

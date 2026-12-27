@@ -31,10 +31,10 @@ import { auth } from "@/lib/firebase";
 import {
   formatCurrency,
   formatMoneyInput,
-  getLocalDateString,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
+import { computeCurrencyMetrics } from "@/utils/financial-metrics";
 import type { Currency } from "@/types";
 import appConfig from "../../app.json";
 import { useAppTheme } from "@/theme/useAppTheme";
@@ -210,12 +210,15 @@ export default function DashboardScreen() {
     try {
       setBackupLoading("csv");
       setBackupFeedback(null);
+      const allTxs = await backupService.fetchAllTransactions();
       await backupService.exportTransactionsCsv(
-        transactions,
+        allTxs,
         accounts,
         allCategories,
       );
-      setBackupFeedback("Archivo CSV exportado correctamente.");
+      setBackupFeedback(
+        `Archivo CSV exportado (${allTxs.length} movimientos).`,
+      );
     } catch {
       setBackupFeedback("No se pudo exportar el archivo CSV.");
     } finally {
@@ -227,17 +230,20 @@ export default function DashboardScreen() {
     try {
       setBackupLoading("json");
       setBackupFeedback(null);
+      const allTxs = await backupService.fetchAllTransactions();
       await backupService.exportJsonBackup({
         version: appVersion,
         exportedAt: new Date().toISOString(),
         accounts,
-        transactions,
+        transactions: allTxs,
         budgets,
         goals,
         recurringExpenses,
         installments,
       });
-      setBackupFeedback("Copia de seguridad JSON generada con éxito.");
+      setBackupFeedback(
+        `Copia de seguridad JSON generada (${allTxs.length} movimientos).`,
+      );
     } catch {
       setBackupFeedback("No se pudo generar la copia de seguridad JSON.");
     } finally {
@@ -335,100 +341,73 @@ export default function DashboardScreen() {
       });
   }, [goals, transactions]);
 
-  // Ahorro acumulado en metas por moneda
-  const goalsByCurrency = goals.reduce<Record<string, number>>((acc, g) => {
-    const curr = g.currency || "ARS";
-    acc[curr] = (acc[curr] ?? 0) + (g.currentAmount || 0);
-    return acc;
-  }, {});
-
-  // Deuda / saldos negativos acumulados por moneda (tarjetas de crédito con deuda + cuentas en negativo)
-  const debtByCurrency = accounts.reduce<Record<string, number>>((acc, a) => {
-    const curr = a.currency || "ARS";
-    const negativeAmount = a.balance < 0 ? Math.abs(a.balance) : 0;
-    acc[curr] = (acc[curr] ?? 0) + negativeAmount;
-    return acc;
-  }, {});
-
-  // Balances desglosados por moneda (suma algebraica: deudas son negativas, saldo a favor es positivo, más metas)
-  const balancesByCurrency = accounts.reduce<Record<string, number>>(
-    (acc, a) => {
-      acc[a.currency] = (acc[a.currency] ?? 0) + a.balance;
-      return acc;
-    },
-    {},
-  );
-
-  goals.forEach((g) => {
-    const curr = g.currency || "ARS";
-    balancesByCurrency[curr] =
-      (balancesByCurrency[curr] ?? 0) + (g.currentAmount || 0);
-  });
-
+  // Métricas financieras unificadas (centavos enteros, fuente única de verdad con Cuentas)
   const activeCurrencies = useMemo(() => {
     return Array.from(
       new Set([
-        ...Object.keys(balancesByCurrency),
-        ...Object.keys(goalsByCurrency),
+        ...accounts.map((a) => a.currency || "ARS"),
+        ...goals.map((g) => g.currency || "ARS"),
       ]),
     ) as Currency[];
-  }, [balancesByCurrency, goalsByCurrency]);
+  }, [accounts, goals]);
 
   const displayCurrencies = useMemo<Currency[]>(() => {
     return activeCurrencies.length > 0 ? activeCurrencies : ["ARS"];
   }, [activeCurrencies]);
 
-  // Clasificación de Fondos: Disponible / Reservado / Comprometido
+  const metricsByCurrency = useMemo(() => {
+    const map: Record<string, ReturnType<typeof computeCurrencyMetrics>> = {};
+    for (const curr of displayCurrencies) {
+      map[curr] = computeCurrencyMetrics(
+        curr,
+        accounts,
+        goals,
+        recurringExpenses,
+      );
+    }
+    return map;
+  }, [displayCurrencies, accounts, goals, recurringExpenses]);
+
+  const goalsByCurrency = useMemo(() => {
+    const res: Record<string, number> = {};
+    for (const curr of displayCurrencies) {
+      res[curr] = metricsByCurrency[curr]?.reservedGoals ?? 0;
+    }
+    return res;
+  }, [displayCurrencies, metricsByCurrency]);
+
+  const debtByCurrency = useMemo(() => {
+    const res: Record<string, number> = {};
+    for (const curr of displayCurrencies) {
+      res[curr] = metricsByCurrency[curr]?.immediateDebt ?? 0;
+    }
+    return res;
+  }, [displayCurrencies, metricsByCurrency]);
+
+  const balancesByCurrency = useMemo(() => {
+    const res: Record<string, number> = {};
+    for (const curr of displayCurrencies) {
+      res[curr] = metricsByCurrency[curr]?.netWorth ?? 0;
+    }
+    return res;
+  }, [displayCurrencies, metricsByCurrency]);
+
+  // Clasificación de Fondos: Disponible / Reservado / Comprometido (unificada con Cuentas)
   const fundsClassification = useMemo(() => {
-    const today = getLocalDateString();
-    const now = new Date();
-    const endOfMonth = getLocalDateString(
-      new Date(now.getFullYear(), now.getMonth() + 1, 0),
-    );
-
     const primaryCurr = displayCurrencies[0] || "ARS";
-
-    // 1. Efectivo positivo en cuentas
-    const cash = accounts
-      .filter(
-        (a) =>
-          a.currency === primaryCurr && a.type !== "credit" && a.balance > 0,
-      )
-      .reduce((sum, a) => sum + a.balance, 0);
-
-    // 2. Reservado en metas de ahorro activas
-    const reserved = goals
-      .filter(
-        (g) => (g.currency || "ARS") === primaryCurr && g.status === "active",
-      )
-      .reduce((sum, g) => sum + (g.currentAmount || 0), 0);
-
-    // 3. Comprometido: automáticos pendientes del mes + deuda de tarjetas
-    const pendingRecurring = recurringExpenses
-      .filter(
-        (r) =>
-          r.isActive &&
-          r.type === "expense" &&
-          (r.currency || "ARS") === primaryCurr &&
-          r.dueDate >= today &&
-          r.dueDate <= endOfMonth,
-      )
-      .reduce((sum, r) => sum + r.amount, 0);
-
-    const creditDebt = accounts
-      .filter(
-        (a) =>
-          a.currency === primaryCurr && a.type === "credit" && a.balance < 0,
-      )
-      .reduce((sum, a) => sum + Math.abs(a.balance), 0);
-
-    const committed = pendingRecurring + creditDebt;
-
-    // 4. Disponible libre
-    const available = Math.max(0, cash - committed);
-
-    return { cash, reserved, committed, available, currency: primaryCurr };
-  }, [accounts, goals, recurringExpenses, displayCurrencies]);
+    const m =
+      metricsByCurrency[primaryCurr] ??
+      computeCurrencyMetrics(primaryCurr, accounts, goals, recurringExpenses);
+    return {
+      cash: m.realCash,
+      realBalance: m.realBalance,
+      reserved: m.reservedGoals,
+      committed: m.committed,
+      available: m.available,
+      futureInstallments: m.futureInstallmentsDebt,
+      currency: primaryCurr,
+    };
+  }, [accounts, goals, recurringExpenses, displayCurrencies, metricsByCurrency]);
 
   const handleOpenSetBudget = (catId?: string, currentAmount?: number) => {
     const defaultCat = catId || expenseCategories[0]?.id || "";

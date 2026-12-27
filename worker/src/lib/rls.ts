@@ -104,6 +104,24 @@ export async function verifyGoalWriteAccess(
   return Boolean(row);
 }
 
+/** Verifica que la categoría exista y pertenezca al sistema (user_id IS NULL) o al usuario actual */
+export async function verifyCategoryAccess(
+  db: D1DatabaseType,
+  categoryId: string,
+  userId: string,
+): Promise<boolean> {
+  if (!categoryId) return false;
+  const row = await db
+    .prepare(
+      `SELECT id FROM categories
+       WHERE id = ? AND (user_id IS NULL OR user_id = ?)
+       LIMIT 1`,
+    )
+    .bind(categoryId, userId)
+    .first();
+  return Boolean(row);
+}
+
 /** Registra un evento en la bitácora de auditoría de recursos compartidos */
 export async function logSharedAudit(
   db: D1DatabaseType,
@@ -140,7 +158,7 @@ export async function logSharedAudit(
 
 let legacyAlreadyClaimed = false;
 let sharedSchemaInitialized = false;
-const CURRENT_SCHEMA_VERSION = "2026-11-28-v4";
+const CURRENT_SCHEMA_VERSION = "2026-12-27-v5";
 
 export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
   if (sharedSchemaInitialized) return;
@@ -621,6 +639,79 @@ export async function ensureSharedSchema(db: D1DatabaseType): Promise<void> {
           "INSERT OR REPLACE INTO schema_meta (key, value, updated_at) VALUES ('version', ?, datetime('now'))",
         )
         .bind(CURRENT_SCHEMA_VERSION),
+    ]);
+
+    // Migraciones aditivas v5 (no destructivas: nuevas columnas, tablas de patrimonio e índices de rendimiento)
+    const v5AdditiveColumns = [
+      "ALTER TABLE transactions ADD COLUMN tags TEXT",
+      "ALTER TABLE transactions ADD COLUMN receipt_uri TEXT",
+      "ALTER TABLE transactions ADD COLUMN splits TEXT",
+      "ALTER TABLE transactions ADD COLUMN edit_history TEXT",
+      "ALTER TABLE budgets ADD COLUMN period TEXT NOT NULL DEFAULT 'monthly'",
+      "ALTER TABLE user_settings ADD COLUMN base_currency TEXT NOT NULL DEFAULT 'ARS'",
+    ];
+    for (const ddl of v5AdditiveColumns) {
+      try {
+        await db.prepare(ddl).run();
+      } catch {
+        // La columna ya existe
+      }
+    }
+
+    await db.batch([
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS net_worth_items (
+           id                  TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+           user_id             TEXT    NOT NULL,
+           kind                TEXT    NOT NULL CHECK (kind IN ('asset','liability','investment')),
+           name                TEXT    NOT NULL,
+           category            TEXT    NOT NULL DEFAULT 'other',
+           ticker              TEXT,
+           quantity            REAL,
+           avg_cost_cents      INTEGER,
+           current_value_cents INTEGER NOT NULL DEFAULT 0,
+           currency            TEXT    NOT NULL DEFAULT 'ARS' CHECK (currency IN ('ARS','USD','EUR')),
+           notes               TEXT,
+           created_at          TEXT    NOT NULL DEFAULT (datetime('now')),
+           updated_at          TEXT    NOT NULL DEFAULT (datetime('now'))
+         )`,
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_net_worth_items_user ON net_worth_items(user_id, kind)",
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS net_worth_snapshots (
+           id                      TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+           user_id                 TEXT    NOT NULL,
+           snapshot_date           TEXT    NOT NULL,
+           base_currency           TEXT    NOT NULL DEFAULT 'ARS' CHECK (base_currency IN ('ARS','USD','EUR')),
+           total_assets_cents      INTEGER NOT NULL DEFAULT 0,
+           total_liabilities_cents INTEGER NOT NULL DEFAULT 0,
+           net_worth_cents         INTEGER NOT NULL DEFAULT 0,
+           usd_rate                REAL,
+           eur_rate                REAL,
+           created_at              TEXT    NOT NULL DEFAULT (datetime('now')),
+           UNIQUE(user_id, snapshot_date, base_currency)
+         )`,
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_net_worth_snapshots_user ON net_worth_snapshots(user_id, snapshot_date DESC)",
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_transactions_account_date ON transactions(account_id, date DESC)",
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_transactions_to_account ON transactions(to_account_id)",
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id)",
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_transactions_installment ON transactions(installment_id)",
+      ),
+      db.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_recurring_due_active ON recurring_expenses(is_active, is_variable, due_date)",
+      ),
     ]);
     sharedSchemaInitialized = true;
   } catch {

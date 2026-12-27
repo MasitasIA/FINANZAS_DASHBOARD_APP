@@ -56,7 +56,49 @@ export function sanitizeAmount(
   if (Math.abs(num) > 1_000_000_000_000) return null; // Límite anti-desbordamiento (1 billón)
   if (!allowNegative && num < 0) return null;
   if (!allowZero && num === 0) return null;
-  return Math.round(num * 100) / 100;
+  const cents = Math.round((num + Number.EPSILON) * 100);
+  return cents / 100;
+}
+
+/**
+ * Resuelve de forma consistente centavos enteros (fuente única de verdad) y su monto float derivado.
+ * Si se provee `centsInput` válido y finito, se usa como fuente de verdad; si no, se convierte `amountInput`.
+ * Nunca devuelve NaN ni permite divergencia entre ambos campos.
+ */
+export function resolveCentsAndAmount(
+  amountInput: unknown,
+  centsInput: unknown,
+  allowZero = false,
+  allowNegative = false,
+): { cents: number; amount: number } | null {
+  if (centsInput !== undefined && centsInput !== null && centsInput !== "") {
+    const rawCents = typeof centsInput === "number" ? centsInput : Number(centsInput);
+    if (!Number.isFinite(rawCents)) return null;
+    const cents = Math.round(rawCents);
+    if (Math.abs(cents) > 100_000_000_000_000) return null;
+    if (!allowNegative && cents < 0) return null;
+    if (!allowZero && cents === 0) return null;
+    return { cents, amount: cents / 100 };
+  }
+  const amount = sanitizeAmount(amountInput, allowZero, allowNegative);
+  if (amount === null) return null;
+  const cents = Math.round((amount + Number.EPSILON) * 100);
+  return { cents, amount: cents / 100 };
+}
+
+export function sanitizeTags(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of input) {
+    if (typeof item !== "string") continue;
+    const tag = sanitizeText(item, 24).replace(/^#+/, "").toLowerCase();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    clean.push(tag);
+    if (clean.length >= 8) break;
+  }
+  return clean;
 }
 
 export function sanitizeTime(value: unknown, fallback = "09:00"): string {

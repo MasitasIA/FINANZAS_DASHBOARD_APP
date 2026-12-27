@@ -8,9 +8,11 @@ import { AccountCard } from "@/components/accounts/AccountCard";
 import { JoinWithCodeModal } from "@/components/shared/ShareModals";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useGoals } from "@/hooks/useGoals";
+import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useThemeStore } from "@/store/theme.store";
 import type { Currency } from "@/types";
 import { formatCurrency } from "@/utils/formatters";
+import { computeCurrencyMetrics } from "@/utils/financial-metrics";
 import { useAppTheme } from "@/theme/useAppTheme";
 
 export default function AccountsScreen() {
@@ -20,9 +22,11 @@ export default function AccountsScreen() {
     privacyMode ? `${curr} ••••••` : formatCurrency(val, curr);
   const { data, isLoading, error, refetch } = useAccounts();
   const { data: goalsData } = useGoals();
+  const { data: recurringData } = useRecurringExpenses();
   const [joinVisible, setJoinVisible] = useState(false);
   const accounts = data?.data ?? [];
   const goals = goalsData?.data ?? [];
+  const recurringExpenses = recurringData?.data ?? [];
 
   const bankAccounts = accounts.filter((a) => a.type !== "credit");
   const creditCards = accounts.filter((a) => a.type === "credit");
@@ -37,43 +41,15 @@ export default function AccountsScreen() {
     allCurrencies.length > 0 ? allCurrencies : ["ARS" as const];
 
   const summaryByCurrency = displayCurrencies.map((curr) => {
-    const currAccounts = accounts.filter((a) => a.currency === curr);
-    const currGoals = goals.filter((g) => g.currency === curr);
-
-    const bankBalance = currAccounts
-      .filter((a) => a.type !== "credit")
-      .reduce((sum, a) => sum + a.balance, 0);
-
-    const savedInGoals = currGoals.reduce(
-      (sum, g) => sum + (g.currentAmount || 0),
-      0,
-    );
-
-    // Dinero disponible total: cuentas (incluyendo saldos negativos) + metas
-    const available = bankBalance + savedInGoals;
-
-    // Deuda total: tarjetas de crédito en negativo + cuentas con saldo negativo
-    const creditDebt = currAccounts
-      .filter((a) => a.type === "credit" && a.balance < 0)
-      .reduce((sum, a) => sum + Math.abs(a.balance), 0);
-
-    const negativeAccountsDebt = currAccounts
-      .filter((a) => a.type !== "credit" && a.balance < 0)
-      .reduce((sum, a) => sum + Math.abs(a.balance), 0);
-
-    const debt = creditDebt + negativeAccountsDebt;
-
-    // Patrimonio neto: suma algebraica de todas las cuentas (deudas son negativas, saldo a favor en tarjeta es positivo) + metas ahorradas
-    const accountsNet = currAccounts.reduce((sum, a) => sum + a.balance, 0);
-    const net = accountsNet + savedInGoals;
-
+    const m = computeCurrencyMetrics(curr, accounts, goals, recurringExpenses);
     return {
       currency: curr,
-      available,
-      bankBalance,
-      savedInGoals,
-      debt,
-      net,
+      available: m.available,
+      realBalance: m.realBalance,
+      savedInGoals: m.reservedGoals,
+      debt: m.immediateDebt,
+      futureInstallments: m.futureInstallmentsDebt,
+      net: m.netWorth,
     };
   });
 
@@ -173,7 +149,7 @@ export default function AccountsScreen() {
               <View className="flex-row flex-wrap gap-3">
                 <View className="flex-1 min-w-[130px] bg-surface-700/50 p-3 rounded-xl">
                   <Typography variant="caption" muted>
-                    Disponible
+                    Disponible libre
                   </Typography>
                   <Typography
                     numberOfLines={1}
@@ -182,16 +158,14 @@ export default function AccountsScreen() {
                   >
                     {fmt(item.available, item.currency)}
                   </Typography>
-                  {item.savedInGoals > 0 && (
-                    <Typography variant="caption" muted className="text-[10px] mt-0.5">
-                      Cuentas: {fmt(item.bankBalance, item.currency)} • Metas: {fmt(item.savedInGoals, item.currency)}
-                    </Typography>
-                  )}
+                  <Typography variant="caption" muted className="text-[10px] mt-0.5">
+                    Saldo real: {fmt(item.realBalance, item.currency)}
+                  </Typography>
                 </View>
 
                 <View className="flex-1 min-w-[130px] bg-surface-700/50 p-3 rounded-xl">
                   <Typography variant="caption" muted>
-                    Deuda tarjetas
+                    Deuda inmediata
                   </Typography>
                   <Typography
                     numberOfLines={1}
@@ -200,6 +174,11 @@ export default function AccountsScreen() {
                   >
                     {fmt(item.debt, item.currency)}
                   </Typography>
+                  {item.futureInstallments > 0 && (
+                    <Typography variant="caption" muted className="text-[10px] mt-0.5">
+                      +{fmt(item.futureInstallments, item.currency)} en cuotas
+                    </Typography>
+                  )}
                 </View>
               </View>
 
@@ -212,7 +191,7 @@ export default function AccountsScreen() {
                       color={colors.primary[500]}
                     />
                     <Typography variant="caption" muted>
-                      Ahorrado en metas:
+                      Reservado en metas:
                     </Typography>
                   </View>
                   <Typography className="text-xs font-semibold text-text-primary">
@@ -226,11 +205,9 @@ export default function AccountsScreen() {
                   <Typography variant="caption" muted>
                     Patrimonio neto ({item.currency}):
                   </Typography>
-                  {item.savedInGoals > 0 && (
-                    <Typography variant="caption" muted className="text-[10px]">
-                      (Disponible - Deuda tarjetas)
-                    </Typography>
-                  )}
+                  <Typography variant="caption" muted className="text-[10px]">
+                    (Saldo real + Metas - Deuda tarjetas)
+                  </Typography>
                 </View>
                 <Typography
                   className={`text-lg font-bold ${
