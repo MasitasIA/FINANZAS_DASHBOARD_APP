@@ -1,345 +1,341 @@
 /**
- * Fuente única de verdad de los colores de la app (modo claro, oscuro y paletas completas por tema).
+ * Fuente única de verdad de los colores de UNPO Finanzas (modo claro, oscuro y 6 paletas completas).
  *
- * - Lo consume `tailwind.config.js` (Node/CJS) para generar las clases `bg-surface-900`, `text-text-primary`, etc.
- *   Cada color de tema se resuelve en runtime vía variable CSS: `rgb(var(--color-surface-900) / <alpha-value>)`.
- * - Lo consume `src/theme/useAppTheme.ts` para exponer `colors` (hex) a iconos, headers, gráficos, etc.
+ * Dirección visual: superficies neutras y limpias (estilo Apple/Linear) con acentos precisos,
+ * alto contraste WCAG y colores semánticos consistentes para ingresos, gastos, deudas y alertas.
  *
  * ⚠️ Es JS (CommonJS) a propósito: Tailwind lo carga desde Node.
  */
 
-/**
- * Paletas completas por tema de color (Acento + Fondos + Cards + Bordes + Textos en Claro y Oscuro)
- */
 const accentPalettes = {
   crimson: {
     id: "crimson",
     label: "Bermellón UNPO",
-    preview: "#c8102e",
-    lightSurfacePreview: "#faf6f5",
-    darkSurfacePreview: "#201819",
+    preview: "#C8102E",
+    lightSurfacePreview: "#F6F6F8",
+    darkSurfacePreview: "#141418",
     light: {
-      50: "#fff2f0",
-      100: "#ffe3df",
-      200: "#ffcac2",
-      300: "#ffa597",
-      400: "#f86a58",
-      500: "#e23d28",
-      600: "#c8102e",
-      700: "#a6192e",
-      800: "#7d1525",
-      900: "#580f1a",
+      50: "#FFF1F3",
+      100: "#FFE0E5",
+      200: "#FFC2CC",
+      300: "#FF94A6",
+      400: "#F4536E",
+      500: "#E11D38",
+      600: "#C8102E",
+      700: "#A50D26",
+      800: "#880F24",
+      900: "#6E1020",
     },
     dark: {
-      50: "#2a1411",
-      100: "#3a1915",
-      200: "#52211b",
-      300: "#7a2f26",
-      400: "#f86a58",
-      500: "#ec4a35",
-      600: "#dc2f3f",
-      700: "#ff8d80",
-      800: "#ffb0a6",
-      900: "#ffd0ca",
+      50: "#261015",
+      100: "#36141C",
+      200: "#4D1B27",
+      300: "#732538",
+      400: "#FB6A81",
+      500: "#F43F5E",
+      600: "#E11D38",
+      700: "#FF8599",
+      800: "#FFB0BD",
+      900: "#FFD6DD",
     },
     surfaceLight: {
-      900: "#faf6f5", // Fondo principal: marfil cálido
-      800: "#ffffff", // Cards: blanco puro
-      700: "#f3eae7", // Inputs y chips: arena rosada suave
-      600: "#e5d8d4", // Divisores y bordes
-      500: "#d2c1bc", // Bordes destacados
+      900: "#F6F6F8", // Canvas principal neutro ultra-limpio
+      800: "#FFFFFF", // Cards elevadas: blanco puro
+      700: "#EFEFF2", // Inputs, chips, controles secundarios
+      600: "#E3E3E8", // Divisores y hairlines sutiles
+      500: "#CFCFD8", // Bordes destacados
     },
     surfaceDark: {
-      900: "#140f10", // Fondo principal: carbón granate
-      800: "#201819", // Cards: obsidiana cálida
-      700: "#2d2224", // Inputs y chips
-      600: "#3e2f32", // Divisores y bordes
-      500: "#544044", // Bordes destacados
+      900: "#0B0B0E", // Canvas principal: obsidiana profunda
+      800: "#141419", // Cards elevadas: grafito refinado
+      700: "#1E1E26", // Inputs y chips
+      600: "#2B2B36", // Divisores y bordes sutiles
+      500: "#3D3D4C", // Bordes destacados
     },
     textLight: {
-      primary: "#1c1716",
-      secondary: "#695d5a",
-      muted: "#9c8e8a",
+      primary: "#111114",
+      secondary: "#5B5B66",
+      muted: "#8C8C99",
     },
     textDark: {
-      primary: "#f7f0ef",
-      secondary: "#bdaea9",
-      muted: "#8c7d79",
+      primary: "#F5F5F7",
+      secondary: "#A1A1AE",
+      muted: "#71717E",
     },
   },
   ocean: {
     id: "ocean",
     label: "Océano Azul",
-    preview: "#2563eb",
-    lightSurfacePreview: "#f0f5fc",
-    darkSurfacePreview: "#131c31",
+    preview: "#2563EB",
+    lightSurfacePreview: "#F4F7FB",
+    darkSurfacePreview: "#101726",
     light: {
-      50: "#eff6ff",
-      100: "#dbeafe",
-      200: "#bfdbfe",
-      300: "#93c5fd",
-      400: "#60a5fa",
-      500: "#3b82f6",
-      600: "#2563eb",
-      700: "#1d4ed8",
-      800: "#1e40af",
-      900: "#1e3a8a",
+      50: "#EFF6FF",
+      100: "#DBEAFE",
+      200: "#BFDBFE",
+      300: "#93C5FD",
+      400: "#60A5FA",
+      500: "#3B82F6",
+      600: "#2563EB",
+      700: "#1D4ED8",
+      800: "#1E40AF",
+      900: "#1E3A8A",
     },
     dark: {
-      50: "#111c35",
-      100: "#172548",
-      200: "#1e3366",
-      300: "#25468f",
-      400: "#60a5fa",
-      500: "#3b82f6",
-      600: "#3b82f6",
-      700: "#93c5fd",
-      800: "#bfdbfe",
-      900: "#dbeafe",
+      50: "#0F1A33",
+      100: "#16254A",
+      200: "#1E3366",
+      300: "#26468F",
+      400: "#60A5FA",
+      500: "#3B82F6",
+      600: "#3B82F6",
+      700: "#93C5FD",
+      800: "#BFDBFE",
+      900: "#DBEAFE",
     },
     surfaceLight: {
-      900: "#eef4fb", // Fondo principal: hielo ártico azulado
-      800: "#f9fbff", // Cards: blanco glaciar con tinte cielo
-      700: "#e0ebf8", // Inputs y chips: bruma marina
-      600: "#c8daf0", // Divisores y bordes
-      500: "#acc4e3", // Bordes destacados
+      900: "#F4F7FB",
+      800: "#FFFFFF",
+      700: "#E9EFF7",
+      600: "#D8E2F0",
+      500: "#BFD0E6",
     },
     surfaceDark: {
-      900: "#0a101d", // Fondo principal: azul medianoche abisal
-      800: "#131c31", // Cards: azul marino profundo
-      700: "#1c2946", // Inputs y chips
-      600: "#293b61", // Divisores y bordes
-      500: "#395080", // Bordes destacados
+      900: "#090E1A",
+      800: "#101726",
+      700: "#182238",
+      600: "#253352",
+      500: "#354870",
     },
     textLight: {
-      primary: "#0f172a",
+      primary: "#0F172A",
       secondary: "#475569",
-      muted: "#7c8ea6",
+      muted: "#7D8FA6",
     },
     textDark: {
-      primary: "#eef4ff",
-      secondary: "#9fb0cc",
-      muted: "#6e82a3",
+      primary: "#F1F5F9",
+      secondary: "#94A3B8",
+      muted: "#64748B",
     },
   },
   emerald: {
     id: "emerald",
     label: "Bosque Esmeralda",
     preview: "#059669",
-    lightSurfacePreview: "#eff8f4",
-    darkSurfacePreview: "#11221b",
+    lightSurfacePreview: "#F3F8F6",
+    darkSurfacePreview: "#0F1D17",
     light: {
-      50: "#ecfdf5",
-      100: "#d1fae5",
-      200: "#a7f3d0",
-      300: "#6ee7b7",
-      400: "#34d399",
-      500: "#10b981",
+      50: "#ECFDF5",
+      100: "#D1FAE5",
+      200: "#A7F3D0",
+      300: "#6EE7B7",
+      400: "#34D399",
+      500: "#10B981",
       600: "#059669",
       700: "#047857",
-      800: "#065f46",
-      900: "#064e3b",
+      800: "#065F46",
+      900: "#064E3B",
     },
     dark: {
-      50: "#0b261e",
-      100: "#0f3529",
-      200: "#144938",
-      300: "#1b634c",
-      400: "#34d399",
-      500: "#10b981",
-      600: "#10b981",
-      700: "#6ee7b7",
-      800: "#a7f3d0",
-      900: "#d1fae5",
+      50: "#0A231B",
+      100: "#0F3327",
+      200: "#144736",
+      300: "#1B614A",
+      400: "#34D399",
+      500: "#10B981",
+      600: "#10B981",
+      700: "#6EE7B7",
+      800: "#A7F3D0",
+      900: "#D1FAE5",
     },
     surfaceLight: {
-      900: "#edf7f2", // Fondo principal: salvia y menta suave
-      800: "#f8fdfa", // Cards: blanco eucalipto
-      700: "#dcf0e6", // Inputs y chips: verde salvia claro
-      600: "#c4e2d4", // Divisores y bordes
-      500: "#a8cfbd", // Bordes destacados
+      900: "#F3F8F6",
+      800: "#FFFFFF",
+      700: "#E6F1EC",
+      600: "#D3E5DD",
+      500: "#B8D3C7",
     },
     surfaceDark: {
-      900: "#091510", // Fondo principal: bosque abisal
-      800: "#11221b", // Cards: pino nocturno
-      700: "#193228", // Inputs y chips
-      600: "#254739", // Divisores y bordes
-      500: "#34614f", // Bordes destacados
+      900: "#08120E",
+      800: "#0F1D17",
+      700: "#172B22",
+      600: "#223F33",
+      500: "#315848",
     },
     textLight: {
-      primary: "#0c1f17",
-      secondary: "#3f5e50",
-      muted: "#759687",
+      primary: "#0C1C15",
+      secondary: "#425E52",
+      muted: "#769487",
     },
     textDark: {
-      primary: "#ecfdf5",
-      secondary: "#9ec2b3",
-      muted: "#6c9182",
+      primary: "#ECFDF5",
+      secondary: "#9BC0B1",
+      muted: "#688D7E",
     },
   },
   violet: {
     id: "violet",
     label: "Violeta Imperial",
-    preview: "#7c3aed",
-    lightSurfacePreview: "#f4f1fc",
-    darkSurfacePreview: "#1a142d",
+    preview: "#7C3AED",
+    lightSurfacePreview: "#F6F4FB",
+    darkSurfacePreview: "#151126",
     light: {
-      50: "#f5f3ff",
-      100: "#ede9fe",
-      200: "#ddd6fe",
-      300: "#c4b5fd",
-      400: "#a78bfa",
-      500: "#8b5cf6",
-      600: "#7c3aed",
-      700: "#6d28d9",
-      800: "#5b21b6",
-      900: "#4c1d95",
+      50: "#F5F3FF",
+      100: "#EDE9FE",
+      200: "#DDD6FE",
+      300: "#C4B5FD",
+      400: "#A78BFA",
+      500: "#8B5CF6",
+      600: "#7C3AED",
+      700: "#6D28D9",
+      800: "#5B21B6",
+      900: "#4C1D95",
     },
     dark: {
-      50: "#1f1435",
-      100: "#2b1c4a",
-      200: "#3b2667",
-      300: "#51358c",
-      400: "#a78bfa",
-      500: "#8b5cf6",
-      600: "#8b5cf6",
-      700: "#c4b5fd",
-      800: "#ddd6fe",
-      900: "#ede9fe",
+      50: "#1D1333",
+      100: "#291A47",
+      200: "#392464",
+      300: "#4F338A",
+      400: "#A78BFA",
+      500: "#8B5CF6",
+      600: "#8B5CF6",
+      700: "#C4B5FD",
+      800: "#DDD6FE",
+      900: "#EDE9FE",
     },
     surfaceLight: {
-      900: "#f3effc", // Fondo principal: bruma lavanda
-      800: "#fbf9ff", // Cards: blanco amatista
-      700: "#e7e0f8", // Inputs y chips: lavanda suave
-      600: "#d4c8ef", // Divisores y bordes
-      500: "#bcaeeb", // Bordes destacados
+      900: "#F6F4FB",
+      800: "#FFFFFF",
+      700: "#ECE8F7",
+      600: "#DDD6EE",
+      500: "#C5B9E3",
     },
     surfaceDark: {
-      900: "#100c1c", // Fondo principal: cosmos nocturno
-      800: "#1a142d", // Cards: violeta imperial oscuro
-      700: "#261d40", // Inputs y chips
-      600: "#372b59", // Divisores y bordes
-      500: "#4c3c78", // Bordes destacados
+      900: "#0D0A17",
+      800: "#151126",
+      700: "#1F1938",
+      600: "#2E2552",
+      500: "#423670",
     },
     textLight: {
-      primary: "#17112b",
-      secondary: "#554975",
-      muted: "#887ca8",
+      primary: "#151026",
+      secondary: "#544A73",
+      muted: "#877DA6",
     },
     textDark: {
-      primary: "#f4f0ff",
-      secondary: "#b1a5d1",
-      muted: "#7e72a1",
+      primary: "#F4F0FF",
+      secondary: "#ADA1CC",
+      muted: "#7B6E9C",
     },
   },
   amber: {
     id: "amber",
     label: "Ámbar Dorado",
-    preview: "#d97706",
-    lightSurfacePreview: "#fbf5ea",
-    darkSurfacePreview: "#221a0f",
+    preview: "#D97706",
+    lightSurfacePreview: "#FAF7F2",
+    darkSurfacePreview: "#1C160E",
     light: {
-      50: "#fffbeb",
-      100: "#fef3c7",
-      200: "#fde68a",
-      300: "#fcd34d",
-      400: "#fbbf24",
-      500: "#f59e0b",
-      600: "#d97706",
-      700: "#b45309",
-      800: "#92400e",
-      900: "#78350f",
+      50: "#FFFBEB",
+      100: "#FEF3C7",
+      200: "#FDE68A",
+      300: "#FCD34D",
+      400: "#FBBF24",
+      500: "#F59E0B",
+      600: "#D97706",
+      700: "#B45309",
+      800: "#92400E",
+      900: "#78350F",
     },
     dark: {
-      50: "#2b1d09",
-      100: "#3b280c",
-      200: "#543811",
-      300: "#754e17",
-      400: "#fbbf24",
-      500: "#f59e0b",
-      600: "#e58e09",
-      700: "#fcd34d",
-      800: "#fde68a",
-      900: "#fef3c7",
+      50: "#291C09",
+      100: "#38260C",
+      200: "#523611",
+      300: "#734C17",
+      400: "#FBBF24",
+      500: "#F59E0B",
+      600: "#E58E09",
+      700: "#FCD34D",
+      800: "#FDE68A",
+      900: "#FEF3C7",
     },
     surfaceLight: {
-      900: "#fbf5ea", // Fondo principal: arena dorada / pergamino solar
-      800: "#fffcf5", // Cards: crema solar
-      700: "#f2e6cf", // Inputs y chips: trigo cálido
-      600: "#e2d0b0", // Divisores y bordes
-      500: "#ceb790", // Bordes destacados
+      900: "#FAF7F2",
+      800: "#FFFFFF",
+      700: "#F2ECE1",
+      600: "#E5DAC8",
+      500: "#D1C1A7",
     },
     surfaceDark: {
-      900: "#151009", // Fondo principal: espresso obsidiana
-      800: "#221a0f", // Cards: bronce nocturno
-      700: "#312617", // Inputs y chips
-      600: "#463621", // Divisores y bordes
-      500: "#5e492d", // Bordes destacados
+      900: "#110D08",
+      800: "#1C160E",
+      700: "#282015",
+      600: "#3B2F1F",
+      500: "#52412B",
     },
     textLight: {
-      primary: "#211608",
-      secondary: "#6b563b",
-      muted: "#9e8769",
+      primary: "#1F1609",
+      secondary: "#66543C",
+      muted: "#99856B",
     },
     textDark: {
-      primary: "#fdf7ed",
-      secondary: "#c7b69b",
-      muted: "#948266",
+      primary: "#FDF7ED",
+      secondary: "#C2B197",
+      muted: "#8F7E64",
     },
   },
   rose: {
     id: "rose",
     label: "Rosa Coral",
-    preview: "#e11d48",
-    lightSurfacePreview: "#fcf1f4",
-    darkSurfacePreview: "#24131a",
+    preview: "#E11D48",
+    lightSurfacePreview: "#FAF4F6",
+    darkSurfacePreview: "#1D1116",
     light: {
-      50: "#fff1f2",
-      100: "#ffe4e6",
-      200: "#fecdd3",
-      300: "#fda4af",
-      400: "#fb7185",
-      500: "#f43f5e",
-      600: "#e11d48",
-      700: "#be123c",
-      800: "#9f1239",
+      50: "#FFF1F2",
+      100: "#FFE4E6",
+      200: "#FECDD3",
+      300: "#FDA4AF",
+      400: "#FB7185",
+      500: "#F43F5E",
+      600: "#E11D48",
+      700: "#BE123C",
+      800: "#9F1239",
       900: "#881337",
     },
     dark: {
-      50: "#2c1119",
-      100: "#3d1723",
-      200: "#572031",
-      300: "#7a2c44",
-      400: "#fb7185",
-      500: "#f43f5e",
-      600: "#e11d48",
-      700: "#fda4af",
-      800: "#fecdd3",
-      900: "#ffe4e6",
+      50: "#2A1018",
+      100: "#3B1622",
+      200: "#541F30",
+      300: "#782B43",
+      400: "#FB7185",
+      500: "#F43F5E",
+      600: "#E11D48",
+      700: "#FDA4AF",
+      800: "#FECDD3",
+      900: "#FFE4E6",
     },
     surfaceLight: {
-      900: "#fbf0f3", // Fondo principal: cuarzo rosa
-      800: "#fff8fa", // Cards: blanco pétalo
-      700: "#f4dee5", // Inputs y chips: rosa empolvado
-      600: "#e6c6d1", // Divisores y bordes
-      500: "#d4abb9", // Bordes destacados
+      900: "#FAF4F6",
+      800: "#FFFFFF",
+      700: "#F3E6EA",
+      600: "#E5D1D8",
+      500: "#D1B5BF",
     },
     surfaceDark: {
-      900: "#160b10", // Fondo principal: terciopelo burdeos
-      800: "#24131a", // Cards: ciruela nocturna
-      700: "#331c26", // Inputs y chips
-      600: "#482836", // Divisores y bordes
-      500: "#613649", // Bordes destacados
+      900: "#12090D",
+      800: "#1D1116",
+      700: "#291820",
+      600: "#3D2430",
+      500: "#543242",
     },
     textLight: {
-      primary: "#241017",
-      secondary: "#6e4855",
-      muted: "#a17a87",
+      primary: "#211016",
+      secondary: "#694A55",
+      muted: "#9C7B87",
     },
     textDark: {
-      primary: "#fff0f4",
-      secondary: "#c9a5b1",
-      muted: "#96727e",
+      primary: "#FFF0F4",
+      secondary: "#C4A1AD",
+      muted: "#916E7A",
     },
   },
 };
@@ -348,34 +344,40 @@ const accentPalettes = {
 const lightColors = {
   primary: accentPalettes.crimson.light,
   success: {
-    50: "#ecfdf3",
-    400: "#47cd89",
-    500: "#17b26a",
-    600: "#079455",
+    50: "#ECFDF3",
+    400: "#34D399",
+    500: "#12B76A",
+    600: "#059652",
   },
   danger: {
-    50: "#fef3f2",
-    400: "#f97066",
-    500: "#f04438",
-    600: "#d92d20",
+    50: "#FEF3F2",
+    400: "#F97066",
+    500: "#F04438",
+    600: "#D92D20",
   },
   warning: {
-    50: "#fffaeb",
-    400: "#fdb022",
-    500: "#f79009",
-    600: "#dc6803",
+    50: "#FFFAEB",
+    400: "#FDB022",
+    500: "#F79009",
+    600: "#DC6803",
+  },
+  info: {
+    50: "#EFF6FF",
+    400: "#60A5FA",
+    500: "#3B82F6",
+    600: "#2563EB",
   },
   surface: accentPalettes.crimson.surfaceLight,
   text: accentPalettes.crimson.textLight,
   accent: {
-    cyan: "#06aed4",
-    purple: "#9e77ed",
-    pink: "#ec4899",
-    indigo: "#8098f9",
-    violet: "#c084fc",
-    slate: "#9ea4c1",
+    cyan: "#06AED4",
+    purple: "#8B5CF6",
+    pink: "#EC4899",
+    indigo: "#6366F1",
+    violet: "#A855F7",
+    slate: "#64748B",
   },
-  white: "#ffffff",
+  white: "#FFFFFF",
   black: "#000000",
 };
 
@@ -384,22 +386,28 @@ const darkColors = {
   ...lightColors,
   primary: accentPalettes.crimson.dark,
   success: {
-    50: "#0f2a1d",
-    400: "#47cd89",
-    500: "#17b26a",
-    600: "#3fcf8e",
+    50: "#0B261A",
+    400: "#4ADE80",
+    500: "#22C55E",
+    600: "#3FCF8E",
   },
   danger: {
-    50: "#2d1412",
-    400: "#f97066",
-    500: "#f04438",
-    600: "#e5483c",
+    50: "#2B1211",
+    400: "#F97066",
+    500: "#F04438",
+    600: "#F87171",
   },
   warning: {
-    50: "#2e2008",
-    400: "#fdb022",
-    500: "#f79009",
-    600: "#fdb022",
+    50: "#2B1E08",
+    400: "#FDB022",
+    500: "#F59E0B",
+    600: "#FBBF24",
+  },
+  info: {
+    50: "#0F1D36",
+    400: "#60A5FA",
+    500: "#3B82F6",
+    600: "#93C5FD",
   },
   surface: accentPalettes.crimson.surfaceDark,
   text: accentPalettes.crimson.textDark,
@@ -408,7 +416,7 @@ const darkColors = {
 const palettes = { light: lightColors, dark: darkColors };
 
 /** Grupos de color que cambian con el tema (los que se resuelven por variable CSS). */
-const THEMED_GROUPS = ["primary", "success", "danger", "warning", "surface"];
+const THEMED_GROUPS = ["primary", "success", "danger", "warning", "info", "surface"];
 
 /** "#faf7f5" → "250 247 245" (formato requerido por `rgb(var(--x) / <alpha-value>)`). */
 function hexToTriplet(hex) {
@@ -417,11 +425,6 @@ function hexToTriplet(hex) {
   return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`;
 }
 
-/**
- * Nombre de la variable CSS de cada color de tema.
- *  - primary/success/danger/warning/surface → `--color-<grupo>-<tono>`  (ej: --color-surface-900)
- *  - text                                   → `--color-text-<nombre>`   (ej: --color-text-primary)
- */
 function buildThemeVars(palette) {
   const out = {};
   for (const group of THEMED_GROUPS) {
@@ -476,13 +479,14 @@ function buildTailwindColors() {
 }
 
 const accountColors = [
-  lightColors.primary[500],
+  lightColors.primary[600],
   lightColors.success[500],
   lightColors.accent.cyan,
   lightColors.warning[500],
   lightColors.accent.purple,
   lightColors.accent.pink,
-  lightColors.primary[600],
+  lightColors.accent.indigo,
+  lightColors.accent.slate,
 ];
 
 module.exports = {

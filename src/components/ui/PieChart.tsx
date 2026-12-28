@@ -3,6 +3,7 @@ import { Platform, Pressable, View } from "react-native";
 import Svg, { Circle, G, Path } from "react-native-svg";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Typography } from "./Typography";
+import { hapticSelection } from "@/lib/haptics";
 import { formatCurrency } from "@/utils/formatters";
 import { useAppTheme } from "@/theme/useAppTheme";
 
@@ -126,6 +127,7 @@ export function PieChart({
   const innerRadius = isDonut ? size * 0.28 : 0;
 
   const handlePressItem = (item: PieChartDataItem) => {
+    hapticSelection();
     const nextId = selectedId === item.id ? null : item.id;
     setSelectedId(nextId);
     if (onSelectItem) {

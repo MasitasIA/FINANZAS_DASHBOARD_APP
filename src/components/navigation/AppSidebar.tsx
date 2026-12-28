@@ -13,14 +13,16 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, usePathname } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { auth } from "@/lib/firebase";
+import { hapticLight, hapticSelection } from "@/lib/haptics";
 import { accentPalettes, useAppTheme } from "@/theme/useAppTheme";
+import { getElevation } from "@/theme/tokens";
 import { useThemeStore } from "@/store/theme.store";
 import { ThemeToggle, Typography } from "@/components/ui";
 import { PersonalizationModal } from "@/components/user/PersonalizationModal";
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
-const SIDEBAR_WIDTH = Math.min(310, Math.round(SCREEN_WIDTH * 0.82));
-const EDGE_SWIPE_ZONE = 44; // Zona izquierda sensible al gesto de deslizar
+const SIDEBAR_WIDTH = Math.min(308, Math.round(SCREEN_WIDTH * 0.82));
+const EDGE_SWIPE_ZONE = 40;
 
 interface SidebarItem {
   id: string;
@@ -28,25 +30,15 @@ interface SidebarItem {
   subtitle: string;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
   route: string;
-  badge?: string;
 }
 
 const EXTRA_NAV_ITEMS: SidebarItem[] = [
   {
-    id: "networth",
-    label: "Patrimonio e Inversiones",
-    subtitle: "Activos, pasivos, inversiones y evolución",
-    icon: "chart-areaspline",
-    route: "/networth",
-    badge: "Nuevo",
-  },
-  {
     id: "activity",
-    label: "Última Actividad",
-    subtitle: "Historial completo de movimientos",
-    icon: "history",
+    label: "Movimientos",
+    subtitle: "Historial, búsqueda y filtros",
+    icon: "swap-vertical-bold",
     route: "/activity",
-    badge: "Nuevo",
   },
   {
     id: "budgets",
@@ -58,16 +50,16 @@ const EXTRA_NAV_ITEMS: SidebarItem[] = [
   {
     id: "goals",
     label: "Metas de Ahorro",
-    subtitle: "Fondos reservados y objetivos",
+    subtitle: "Objetivos y fondos reservados",
     icon: "piggy-bank-outline",
     route: "/goals",
   },
   {
-    id: "categories",
-    label: "Categorías",
-    subtitle: "Crea tus rubros de gasto e ingreso",
-    icon: "shape-outline",
-    route: "/categories",
+    id: "networth",
+    label: "Patrimonio e Inversiones",
+    subtitle: "Activos, pasivos y evolución",
+    icon: "chart-areaspline",
+    route: "/networth",
   },
   {
     id: "recurring",
@@ -76,23 +68,22 @@ const EXTRA_NAV_ITEMS: SidebarItem[] = [
     icon: "calendar-sync-outline",
     route: "/recurring",
   },
+  {
+    id: "categories",
+    label: "Categorías",
+    subtitle: "Rubros personalizados",
+    icon: "shape-outline",
+    route: "/categories",
+  },
 ];
 
 const MAIN_NAV_ITEMS: SidebarItem[] = [
   {
     id: "index",
     label: "Inicio",
-    subtitle: "Resumen general y patrimonio",
-    icon: "view-dashboard-outline",
+    subtitle: "Resumen general",
+    icon: "home-variant-outline",
     route: "/",
-  },
-  {
-    id: "simulator",
-    label: "Simulador de Presupuestos",
-    subtitle: "Proyecta gastos y regla 50/30/20",
-    icon: "calculator-variant-outline",
-    route: "/simulator",
-    badge: "Nuevo",
   },
   {
     id: "accounts",
@@ -104,21 +95,28 @@ const MAIN_NAV_ITEMS: SidebarItem[] = [
   {
     id: "calendar",
     label: "Calendario",
-    subtitle: "Agenda mensual de vencimientos",
+    subtitle: "Vencimientos y agenda",
     icon: "calendar-month-outline",
     route: "/calendar",
   },
   {
+    id: "simulator",
+    label: "Simulador",
+    subtitle: "Proyección 50/30/20",
+    icon: "calculator-variant-outline",
+    route: "/simulator",
+  },
+  {
     id: "reports",
     label: "Reportes",
-    subtitle: "Estadísticas mensuales y anuales",
-    icon: "chart-pie",
+    subtitle: "Estadísticas y tendencias",
+    icon: "chart-donut",
     route: "/reports",
   },
 ];
 
 export function AppSidebarWrapper({ children }: { children: ReactNode }) {
-  const { colors, accent } = useAppTheme();
+  const { colors, accent, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
 
@@ -137,18 +135,17 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
       Animated.spring(translateX, {
         toValue: isOpen ? 0 : -SIDEBAR_WIDTH,
         useNativeDriver: Platform.OS !== "web",
-        bounciness: 3,
-        speed: 18,
+        bounciness: 0,
+        speed: 22,
       }),
       Animated.timing(backdropOpacity, {
         toValue: isOpen ? 1 : 0,
-        duration: 200,
+        duration: 180,
         useNativeDriver: Platform.OS !== "web",
       }),
     ]).start();
   }, [isOpen, translateX, backdropOpacity]);
 
-  // Detector de gesto deslizar de izquierda a derecha (para abrir) y derecha a izquierda (para cerrar)
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -158,16 +155,12 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
           if (!isHorizontal) return false;
 
           const currentlyOpen = useThemeStore.getState().sidebarOpen;
-
-          // Si está cerrado, capturar al deslizar desde el borde izquierdo hacia la derecha
           if (!currentlyOpen) {
             const startX = evt.nativeEvent.pageX - dx;
             const startedNearLeftEdge =
               x0 <= EDGE_SWIPE_ZONE || startX <= EDGE_SWIPE_ZONE;
             return startedNearLeftEdge && dx > 14;
           }
-
-          // Si está abierto, capturar al deslizar hacia la izquierda
           return currentlyOpen && dx < -14;
         },
         onPanResponderMove: (_evt, gestureState) => {
@@ -193,12 +186,15 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
           const currentlyOpen = useThemeStore.getState().sidebarOpen;
           if (!currentlyOpen) {
             if (dx > SIDEBAR_WIDTH * 0.25 || vx > 0.45) {
+              hapticLight();
               setSidebarOpen(true);
             } else {
               setSidebarOpen(false);
               Animated.spring(translateX, {
                 toValue: -SIDEBAR_WIDTH,
                 useNativeDriver: Platform.OS !== "web",
+                bounciness: 0,
+                speed: 22,
               }).start();
             }
           } else {
@@ -209,6 +205,8 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
               Animated.spring(translateX, {
                 toValue: 0,
                 useNativeDriver: Platform.OS !== "web",
+                bounciness: 0,
+                speed: 22,
               }).start();
             }
           }
@@ -218,6 +216,7 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
   );
 
   const handleNavigate = (route: string) => {
+    hapticSelection();
     setSidebarOpen(false);
     router.navigate(route as any);
   };
@@ -234,7 +233,6 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
     <View className="flex-1 bg-surface-900" {...panResponder.panHandlers}>
       {children}
 
-      {/* Franja táctil invisible en el borde izquierdo para facilitar el swipe de izquierda a derecha */}
       {!isOpen && (
         <View
           pointerEvents="box-only"
@@ -249,7 +247,7 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
         />
       )}
 
-      {/* Fondo oscurecido cuando el Sidebar está abierto */}
+      {/* Backdrop */}
       <Animated.View
         pointerEvents={isOpen ? "auto" : "none"}
         style={{
@@ -258,7 +256,7 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: "rgba(0,0,0,0.68)",
+          backgroundColor: "rgba(0,0,0,0.56)",
           opacity: backdropOpacity,
           zIndex: 40,
         }}
@@ -270,25 +268,23 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
         />
       </Animated.View>
 
-      {/* Panel del Sidebar Deslizable con fondo sólido predefinido */}
+      {/* Panel lateral estilo Linear/Apple */}
       <Animated.View
-        style={{
-          position: "absolute",
-          top: 0,
-          bottom: 0,
-          left: 0,
-          width: SIDEBAR_WIDTH,
-          transform: [{ translateX }],
-          zIndex: 50,
-          backgroundColor: colors.surface[800],
-          borderRightWidth: 1,
-          borderRightColor: colors.surface[500],
-          elevation: 24,
-          shadowColor: "#000000",
-          shadowOffset: { width: 8, height: 0 },
-          shadowOpacity: 0.35,
-          shadowRadius: 18,
-        }}
+        style={[
+          {
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: SIDEBAR_WIDTH,
+            transform: [{ translateX }],
+            zIndex: 50,
+            backgroundColor: colors.surface[800],
+            borderRightWidth: 0.75,
+            borderRightColor: colors.surface[600],
+          },
+          getElevation("modal", isDark),
+        ]}
       >
         <View
           style={{
@@ -299,70 +295,70 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
           }}
           className="flex-1 justify-between"
         >
-          {/* Cabecera del Sidebar */}
-          <View
-            style={{ backgroundColor: colors.surface[900] }}
-            className="px-4 pt-3 pb-3.5 border-b border-surface-600"
-          >
+          {/* Header */}
+          <View className="px-4 pt-2 pb-3.5 border-b border-surface-600/70">
             <View className="flex-row items-center justify-between mb-3">
               <View className="flex-row items-center gap-2.5">
                 <View
-                  className="w-9 h-9 rounded-xl overflow-hidden shrink-0"
                   style={{
-                    width: 36,
-                    height: 36,
+                    width: 34,
+                    height: 34,
                     borderRadius: 10,
                     overflow: "hidden",
+                    borderCurve: "continuous",
                   }}
                 >
                   <Image
                     source={require("../../../assets/icon.png")}
-                    className="w-9 h-9 rounded-xl"
-                    style={{ width: 36, height: 36 }}
+                    style={{ width: 34, height: 34 }}
                     resizeMode="contain"
                   />
                 </View>
                 <View>
-                  <Typography variant="h3" className="text-base">
-                    UNPO: Finanzas
+                  <Typography variant="h3" className="text-[15px]">
+                    UNPO Finanzas
                   </Typography>
                   <Typography variant="caption" muted className="text-[11px]">
-                    Tema: {activeAccentDef.label}
+                    {activeAccentDef.label}
                   </Typography>
                 </View>
               </View>
               <Pressable
                 onPress={() => setSidebarOpen(false)}
-                className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center active:opacity-80"
+                hitSlop={8}
+                className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center active:opacity-75"
                 accessibilityLabel="Cerrar sidebar"
               >
                 <MaterialCommunityIcons
                   name="chevron-left"
-                  size={20}
+                  size={19}
                   color={colors.text.secondary}
                 />
               </Pressable>
             </View>
 
             {currentUser && (
-              <View className="flex-row items-center gap-2.5 bg-surface-900 px-3 py-2 rounded-2xl border border-surface-600/60">
+              <View
+                className="flex-row items-center gap-2.5 bg-surface-900 px-3 py-2 rounded-[14px] border border-surface-600/60"
+                style={{ borderCurve: "continuous" }}
+              >
                 {currentUser.photoURL ? (
                   <Image
                     source={{ uri: currentUser.photoURL }}
                     className="w-8 h-8 rounded-full"
                   />
                 ) : (
-                  <View className="w-8 h-8 rounded-full bg-primary-600/15 items-center justify-center">
+                  <View className="w-8 h-8 rounded-full bg-primary-600/12 items-center justify-center">
                     <MaterialCommunityIcons
                       name="account"
-                      size={18}
+                      size={17}
                       color={colors.primary[600]}
                     />
                   </View>
                 )}
-                <View className="flex-1">
+                <View className="flex-1 min-w-0">
                   <Typography
-                    className="text-xs font-bold text-text-primary"
+                    className="text-xs font-semibold text-text-primary"
                     numberOfLines={1}
                   >
                     {currentUser.displayName || "Mi Cuenta"}
@@ -370,7 +366,7 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
                   <Typography
                     variant="caption"
                     muted
-                    className="text-[10px]"
+                    className="text-[10.5px]"
                     numberOfLines={1}
                   >
                     {currentUser.email}
@@ -380,27 +376,17 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
             )}
           </View>
 
-          {/* Cuerpo de Navegación del Sidebar */}
+          {/* Cuerpo */}
           <ScrollView
             className="flex-1"
-            contentContainerClassName="px-3 py-3 gap-4"
+            contentContainerClassName="px-3 py-3 gap-5"
             showsVerticalScrollIndicator={false}
           >
-            {/* Sección Principal del Sidebar: Navegación Extra (Presupuestos, Metas y Automático) */}
-            <View className="gap-1.5">
-              <View className="flex-row items-center justify-between px-2 mb-0.5">
-                <Typography
-                  variant="caption"
-                  className="font-bold uppercase tracking-wider text-primary-600 text-[11px]"
-                >
-                  Gestión y Planificación
-                </Typography>
-                <MaterialCommunityIcons
-                  name="star-four-points-outline"
-                  size={13}
-                  color={colors.primary[600]}
-                />
-              </View>
+            {/* Gestión y Planificación */}
+            <View className="gap-1">
+              <Typography variant="label" muted className="px-2.5 mb-1">
+                Gestión y Planificación
+              </Typography>
 
               {EXTRA_NAV_ITEMS.map((item) => {
                 const active = isRouteActive(item.route);
@@ -408,36 +394,40 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
                   <Pressable
                     key={item.id}
                     onPress={() => handleNavigate(item.route)}
-                    className={`flex-row items-center gap-3 p-3 rounded-2xl border ${
+                    className={`flex-row items-center gap-3 px-2.5 py-2.5 rounded-[14px] ${
                       active
-                        ? "bg-primary-600 border-primary-600"
-                        : "bg-surface-900 border-surface-600/60 active:opacity-80"
+                        ? "bg-primary-600/12"
+                        : "active:bg-surface-700/70"
                     }`}
+                    style={{ borderCurve: "continuous" }}
                   >
                     <View
-                      className={`w-9 h-9 rounded-xl items-center justify-center ${
-                        active ? "bg-white/20" : "bg-primary-600/15"
+                      className={`w-9 h-9 rounded-[11px] items-center justify-center ${
+                        active ? "bg-primary-600" : "bg-surface-700/90"
                       }`}
+                      style={{ borderCurve: "continuous" }}
                     >
                       <MaterialCommunityIcons
                         name={item.icon}
-                        size={20}
-                        color={active ? colors.white : colors.primary[600]}
+                        size={18}
+                        color={active ? colors.white : colors.text.secondary}
                       />
                     </View>
-                    <View className="flex-1">
+                    <View className="flex-1 min-w-0">
                       <Typography
-                        className={`text-sm font-bold ${
-                          active ? "text-white" : "text-text-primary"
+                        className={`text-[13.5px] ${
+                          active
+                            ? "font-semibold text-primary-600"
+                            : "font-medium text-text-primary"
                         }`}
+                        numberOfLines={1}
                       >
                         {item.label}
                       </Typography>
                       <Typography
                         variant="caption"
-                        className={`text-[11px] ${
-                          active ? "text-white/80" : "text-text-secondary"
-                        }`}
+                        muted
+                        className="text-[11px]"
                         numberOfLines={1}
                       >
                         {item.subtitle}
@@ -445,74 +435,75 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
                     </View>
                     <MaterialCommunityIcons
                       name="chevron-right"
-                      size={18}
-                      color={active ? colors.white : colors.text.muted}
+                      size={16}
+                      color={active ? colors.primary[600] : colors.text.muted}
                     />
                   </Pressable>
                 );
               })}
             </View>
 
-            {/* Sección Personalización y Privacidad */}
+            {/* Personalización rápida */}
             <View className="gap-1.5">
-              <Typography
-                variant="caption"
-                className="font-semibold uppercase tracking-wider text-text-secondary text-[11px] px-2 mb-0.5"
-              >
-                Personalización
+              <Typography variant="label" muted className="px-2.5 mb-0.5">
+                Preferencias
               </Typography>
 
               <Pressable
                 onPress={() => {
+                  hapticSelection();
                   setSidebarOpen(false);
                   setPersonalizationOpen(true);
                 }}
-                className="flex-row items-center gap-3 p-3 rounded-2xl bg-primary-600/10 border border-primary-600/30 active:opacity-80"
+                className="flex-row items-center gap-3 px-2.5 py-2.5 rounded-[14px] bg-primary-600/10 border border-primary-600/20 active:opacity-80"
+                style={{ borderCurve: "continuous" }}
               >
-                <View className="w-9 h-9 rounded-xl bg-primary-600 items-center justify-center">
+                <View
+                  className="w-9 h-9 rounded-[11px] bg-primary-600 items-center justify-center"
+                  style={{ borderCurve: "continuous" }}
+                >
                   <MaterialCommunityIcons
                     name="palette-swatch-outline"
-                    size={19}
+                    size={18}
                     color={colors.white}
                   />
                 </View>
                 <View className="flex-1">
-                  <Typography className="text-sm font-bold text-primary-600">
-                    Temas, Pestañas y Más
+                  <Typography className="text-[13px] font-semibold text-primary-600">
+                    Temas y Personalización
                   </Typography>
-                  <Typography
-                    variant="caption"
-                    className="text-[11px] text-text-secondary"
-                  >
-                    Colores, barra inferior y módulos
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Colores, pestañas y widgets
                   </Typography>
                 </View>
                 <MaterialCommunityIcons
                   name="tune-variant"
-                  size={18}
+                  size={17}
                   color={colors.primary[600]}
                 />
               </Pressable>
 
               <Pressable
-                onPress={togglePrivacyMode}
-                className="flex-row items-center justify-between px-3 py-2.5 rounded-2xl bg-surface-900 border border-surface-600/60 active:opacity-80"
+                onPress={() => {
+                  hapticSelection();
+                  togglePrivacyMode();
+                }}
+                className="flex-row items-center justify-between px-3 py-2.5 rounded-[14px] bg-surface-700/60 active:opacity-80"
+                style={{ borderCurve: "continuous" }}
               >
                 <View className="flex-row items-center gap-2.5">
                   <MaterialCommunityIcons
                     name={privacyMode ? "eye-off-outline" : "eye-outline"}
                     size={18}
-                    color={colors.primary[600]}
+                    color={colors.text.secondary}
                   />
-                  <Typography className="text-xs font-semibold text-text-primary">
-                    {privacyMode
-                      ? "Saldos ocultos"
-                      : "Ocultar saldos en pantalla"}
+                  <Typography className="text-xs font-medium text-text-primary">
+                    {privacyMode ? "Saldos ocultos" : "Modo privacidad"}
                   </Typography>
                 </View>
                 <View
                   className={`px-2 py-0.5 rounded-full ${
-                    privacyMode ? "bg-primary-600" : "bg-surface-700"
+                    privacyMode ? "bg-primary-600" : "bg-surface-600"
                   }`}
                 >
                   <Typography
@@ -526,13 +517,10 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
               </Pressable>
             </View>
 
-            {/* Sección Accesos Rápidos a Pestañas */}
-            <View className="gap-1">
-              <Typography
-                variant="caption"
-                className="font-semibold uppercase tracking-wider text-text-secondary text-[11px] px-2 mb-0.5"
-              >
-                Vistas Principales
+            {/* Vistas Principales */}
+            <View className="gap-0.5">
+              <Typography variant="label" muted className="px-2.5 mb-1">
+                Navegación Principal
               </Typography>
 
               {MAIN_NAV_ITEMS.map((item) => {
@@ -541,60 +529,40 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
                   <Pressable
                     key={item.id}
                     onPress={() => handleNavigate(item.route)}
-                    className={`flex-row items-center gap-3 px-3 py-2.5 rounded-2xl ${
-                      active ? "bg-primary-600/15" : "active:bg-surface-700/60"
+                    className={`flex-row items-center gap-3 px-3 py-2 rounded-[12px] ${
+                      active ? "bg-primary-600/12" : "active:bg-surface-700/60"
                     }`}
+                    style={{ borderCurve: "continuous" }}
                   >
                     <MaterialCommunityIcons
                       name={item.icon}
-                      size={19}
+                      size={18}
                       color={
                         active ? colors.primary[600] : colors.text.secondary
                       }
                     />
                     <Typography
-                      className={`text-xs flex-1 ${
+                      className={`text-[13px] flex-1 ${
                         active
-                          ? "font-bold text-primary-600"
+                          ? "font-semibold text-primary-600"
                           : "font-medium text-text-primary"
                       }`}
                     >
                       {item.label}
                     </Typography>
-                    {item.badge && (
-                      <View className="px-2 py-0.5 rounded-full bg-primary-600">
-                        <Typography className="text-[9px] font-bold text-white">
-                          {item.badge}
-                        </Typography>
-                      </View>
-                    )}
                   </Pressable>
                 );
               })}
             </View>
           </ScrollView>
 
-          {/* Pie del Sidebar */}
-          <View
-            style={{ backgroundColor: colors.surface[900] }}
-            className="px-4 pt-3 pb-1 border-t border-surface-600 gap-2"
-          >
+          {/* Footer */}
+          <View className="px-4 pt-3 pb-1 border-t border-surface-600/70 gap-2">
             <ThemeToggle />
-            <View className="flex-row items-center justify-center gap-1.5 pt-1">
-              <MaterialCommunityIcons
-                name="gesture-swipe-right"
-                size={14}
-                color={colors.text.muted}
-              />
-              <Typography variant="caption" muted className="text-[10px]">
-                Desliza de izquierda a derecha para abrir
-              </Typography>
-            </View>
           </View>
         </View>
       </Animated.View>
 
-      {/* Modal de Personalización Global */}
       <PersonalizationModal
         visible={personalizationOpen}
         onClose={() => setPersonalizationOpen(false)}

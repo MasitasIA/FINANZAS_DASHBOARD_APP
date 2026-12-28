@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
-  Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   TextInput,
   View,
@@ -15,7 +15,20 @@ import * as Updates from "expo-updates";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { signOut } from "firebase/auth";
-import { Button, Card, ThemeToggle, Typography } from "@/components/ui";
+import {
+  AnimatedProgressBar,
+  Badge,
+  Button,
+  Card,
+  DashboardSkeleton,
+  PressableScale,
+  SectionHeader,
+  SheetModal,
+  SparklineChart,
+  ThemeToggle,
+  Typography,
+  type SparklinePoint,
+} from "@/components/ui";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { GoalCard } from "@/components/goals/GoalCard";
 import { UserProfileModal } from "@/components/user/UserProfileModal";
@@ -28,14 +41,17 @@ import { useBudgets, useSetBudget, useDeleteBudget } from "@/hooks/useBudgets";
 import { useCategories } from "@/hooks/useCategories";
 import { backupService } from "@/services/backup.service";
 import { auth } from "@/lib/firebase";
+import { hapticLight, hapticSelection } from "@/lib/haptics";
+import { showToast } from "@/store/toast.store";
 import {
   formatCurrency,
   formatMoneyInput,
+  formatRelativeDate,
   numberToMoneyInput,
   parseMoneyInput,
 } from "@/utils/formatters";
 import { computeCurrencyMetrics } from "@/utils/financial-metrics";
-import type { Currency } from "@/types";
+import type { Currency, IconName } from "@/types";
 import appConfig from "../../app.json";
 import { useAppTheme } from "@/theme/useAppTheme";
 import { useThemeStore } from "@/store/theme.store";
@@ -87,9 +103,12 @@ export default function DashboardScreen() {
 
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
+  const [selectedCurrency, setSelectedCurrency] = useState<Currency | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const formatAmount = (amount: number, curr: Currency = "ARS") =>
     privacyMode ? `${curr} ••••••` : formatCurrency(amount, curr);
+
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const [backupLoading, setBackupLoading] = useState<
@@ -97,6 +116,7 @@ export default function DashboardScreen() {
   >(null);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
   const queryClient = useQueryClient();
+
   const { data: accountsData, isLoading: loadingAccounts } = useAccounts();
   const { data: goalsData, isLoading: loadingGoals } = useGoals();
   const { data: installmentsData } = useInstallments();
@@ -104,11 +124,18 @@ export default function DashboardScreen() {
     useRecurringExpenses();
   const { data: transactionsData } = useTransactions({ pageSize: 200 });
   const { data: budgetsData, isLoading: loadingBudgets } = useBudgets();
-  const budgets = budgetsData?.data ?? [];
+  const budgets = useMemo(() => budgetsData?.data ?? [], [budgetsData?.data]);
   const { data: categoriesData } = useCategories();
-  const allCategories = categoriesData?.data ?? [];
-  const expenseCategories = allCategories.filter(
-    (c) => c.type === "expense" && c.id !== "cat-balance-adjustment",
+  const allCategories = useMemo(
+    () => categoriesData?.data ?? [],
+    [categoriesData?.data],
+  );
+  const expenseCategories = useMemo(
+    () =>
+      allCategories.filter(
+        (c) => c.type === "expense" && c.id !== "cat-balance-adjustment",
+      ),
+    [allCategories],
   );
   const setBudgetMutation = useSetBudget();
   const deleteBudgetMutation = useDeleteBudget();
@@ -126,7 +153,6 @@ export default function DashboardScreen() {
   } = useSystemStats(showInfoModal);
   const systemStats = statsData?.data;
 
-  // Reloj en vivo sincronizado con la hora del servidor en GMT-3 (Buenos Aires)
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
@@ -144,7 +170,7 @@ export default function DashboardScreen() {
     }
     const parsedMs = Date.parse(systemStats.serverTime);
     if (isNaN(parsedMs)) {
-      return systemStats.serverTimeFormatted ?? null;
+      return systemStats?.serverTimeFormatted ?? null;
     }
     const elapsedMs =
       statsUpdatedAt > 0 ? Math.max(0, nowTick - statsUpdatedAt) : 0;
@@ -161,6 +187,13 @@ export default function DashboardScreen() {
   const appVersion =
     appConfig.expo.version ?? Constants.expoConfig?.version ?? "1.0.0";
   const otaShortId = Updates.updateId ? Updates.updateId.slice(0, 7) : null;
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    hapticLight();
+    await queryClient.invalidateQueries();
+    setRefreshing(false);
+  }
 
   async function handleCheckUpdate() {
     if (!Updates.isEnabled) {
@@ -206,6 +239,22 @@ export default function DashboardScreen() {
     [installmentsData?.data],
   );
 
+  const categoryMap = useMemo(() => {
+    const map: Record<string, { name: string; icon: string; color: string }> = {};
+    allCategories.forEach((c) => {
+      map[c.id] = { name: c.name, icon: c.icon, color: c.color };
+    });
+    return map;
+  }, [allCategories]);
+
+  const accountMap = useMemo(() => {
+    const map: Record<string, { name: string; color: string }> = {};
+    accounts.forEach((a) => {
+      map[a.id] = { name: a.name, color: a.color };
+    });
+    return map;
+  }, [accounts]);
+
   async function handleExportCsv() {
     try {
       setBackupLoading("csv");
@@ -216,11 +265,15 @@ export default function DashboardScreen() {
         accounts,
         allCategories,
       );
-      setBackupFeedback(
-        `Archivo CSV exportado (${allTxs.length} movimientos).`,
-      );
+      setBackupFeedback(`Archivo CSV exportado (${allTxs.length} movimientos).`);
+      showToast({
+        type: "success",
+        title: "CSV exportado",
+        message: `${allTxs.length} movimientos listos para Excel.`,
+      });
     } catch {
       setBackupFeedback("No se pudo exportar el archivo CSV.");
+      showToast({ type: "error", title: "Error al exportar CSV" });
     } finally {
       setBackupLoading(null);
     }
@@ -244,8 +297,10 @@ export default function DashboardScreen() {
       setBackupFeedback(
         `Copia de seguridad JSON generada (${allTxs.length} movimientos).`,
       );
+      showToast({ type: "success", title: "Backup JSON generado" });
     } catch {
       setBackupFeedback("No se pudo generar la copia de seguridad JSON.");
+      showToast({ type: "error", title: "Error al generar backup" });
     } finally {
       setBackupLoading(null);
     }
@@ -271,16 +326,21 @@ export default function DashboardScreen() {
       setBackupFeedback(
         `Restauración completada (${res.restoredAccounts} cuentas, ${res.restoredGoals} metas, ${res.restoredTransactions} movs nuevos).`,
       );
+      showToast({
+        type: "success",
+        title: "Respaldo restaurado",
+        message: `${res.restoredTransactions} movimientos importados.`,
+      });
     } catch (err: any) {
       setBackupFeedback(
         err?.message || "El archivo seleccionado no es un respaldo válido.",
       );
+      showToast({ type: "error", title: "Error al restaurar respaldo" });
     } finally {
       setBackupLoading(null);
     }
   }
 
-  // Cuentas ordenadas por último uso (transacción reciente o fecha de actualización/creación)
   const sortedAccounts = useMemo(() => {
     const accountLastTxMap = transactions.reduce<Record<string, number>>(
       (acc, tx) => {
@@ -311,7 +371,6 @@ export default function DashboardScreen() {
     });
   }, [accounts, transactions]);
 
-  // Metas activas ordenadas por último uso (transacción/aporte reciente o fecha de actualización/creación)
   const sortedActiveGoals = useMemo(() => {
     const goalLastTxMap = transactions.reduce<Record<string, number>>(
       (acc, tx) => {
@@ -341,7 +400,6 @@ export default function DashboardScreen() {
       });
   }, [goals, transactions]);
 
-  // Métricas financieras unificadas (centavos enteros, fuente única de verdad con Cuentas)
   const activeCurrencies = useMemo(() => {
     return Array.from(
       new Set([
@@ -354,6 +412,11 @@ export default function DashboardScreen() {
   const displayCurrencies = useMemo<Currency[]>(() => {
     return activeCurrencies.length > 0 ? activeCurrencies : ["ARS"];
   }, [activeCurrencies]);
+
+  const primaryCurrency: Currency =
+    selectedCurrency && displayCurrencies.includes(selectedCurrency)
+      ? selectedCurrency
+      : displayCurrencies[0];
 
   const metricsByCurrency = useMemo(() => {
     const map: Record<string, ReturnType<typeof computeCurrencyMetrics>> = {};
@@ -368,48 +431,105 @@ export default function DashboardScreen() {
     return map;
   }, [displayCurrencies, accounts, goals, recurringExpenses]);
 
-  const goalsByCurrency = useMemo(() => {
-    const res: Record<string, number> = {};
-    for (const curr of displayCurrencies) {
-      res[curr] = metricsByCurrency[curr]?.reservedGoals ?? 0;
-    }
-    return res;
-  }, [displayCurrencies, metricsByCurrency]);
+  const primaryMetrics = useMemo(
+    () =>
+      metricsByCurrency[primaryCurrency] ??
+      computeCurrencyMetrics(primaryCurrency, accounts, goals, recurringExpenses),
+    [metricsByCurrency, primaryCurrency, accounts, goals, recurringExpenses],
+  );
 
-  const debtByCurrency = useMemo(() => {
-    const res: Record<string, number> = {};
-    for (const curr of displayCurrencies) {
-      res[curr] = metricsByCurrency[curr]?.immediateDebt ?? 0;
-    }
-    return res;
-  }, [displayCurrencies, metricsByCurrency]);
+  // Flujo del mes actual vs mes anterior + evolución del balance (últimos 14 días)
+  const { monthlyFlow, balanceTrend } = useMemo(() => {
+    const now = new Date();
+    const curY = now.getFullYear();
+    const curM = now.getMonth();
+    const prevDate = new Date(curY, curM - 1, 1);
+    const prevY = prevDate.getFullYear();
+    const prevM = prevDate.getMonth();
 
-  const balancesByCurrency = useMemo(() => {
-    const res: Record<string, number> = {};
-    for (const curr of displayCurrencies) {
-      res[curr] = metricsByCurrency[curr]?.netWorth ?? 0;
-    }
-    return res;
-  }, [displayCurrencies, metricsByCurrency]);
+    let curIncome = 0;
+    let curExpense = 0;
+    let prevIncome = 0;
+    let prevExpense = 0;
 
-  // Clasificación de Fondos: Disponible / Reservado / Comprometido (unificada con Cuentas)
-  const fundsClassification = useMemo(() => {
-    const primaryCurr = displayCurrencies[0] || "ARS";
-    const m =
-      metricsByCurrency[primaryCurr] ??
-      computeCurrencyMetrics(primaryCurr, accounts, goals, recurringExpenses);
+    const currTxs = transactions.filter(
+      (tx) =>
+        (tx.currency || "ARS") === primaryCurrency &&
+        tx.categoryId !== "cat-balance-adjustment" &&
+        tx.type !== "transfer",
+    );
+
+    for (const tx of currTxs) {
+      const dStr = (tx.date || tx.createdAt || "").slice(0, 10);
+      if (!dStr) continue;
+      const [yStr, mStr] = dStr.split("-");
+      const y = parseInt(yStr, 10);
+      const m = parseInt(mStr, 10) - 1;
+      if (y === curY && m === curM) {
+        if (tx.type === "income") curIncome += tx.amount;
+        else if (tx.type === "expense") curExpense += tx.amount;
+      } else if (y === prevY && m === prevM) {
+        if (tx.type === "income") prevIncome += tx.amount;
+        else if (tx.type === "expense") prevExpense += tx.amount;
+      }
+    }
+
+    const incomePct =
+      prevIncome > 0
+        ? Math.round(((curIncome - prevIncome) / prevIncome) * 100)
+        : null;
+    const expensePct =
+      prevExpense > 0
+        ? Math.round(((curExpense - prevExpense) / prevExpense) * 100)
+        : null;
+
+    // Construir serie de 7 puntos de evolución de patrimonio hacia atrás desde hoy
+    const points: SparklinePoint[] = [];
+    const currentNet = primaryMetrics.netWorth;
+    const deltasByDay: Record<string, number> = {};
+
+    for (const tx of currTxs) {
+      const dStr = (tx.date || tx.createdAt || "").slice(0, 10);
+      if (!dStr) continue;
+      const delta = tx.type === "income" ? tx.amount : -tx.amount;
+      deltasByDay[dStr] = (deltasByDay[dStr] ?? 0) + delta;
+    }
+
+    let running = currentNet;
+    const reversed: SparklinePoint[] = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(curY, curM, now.getDate() - i);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const label = i === 0 ? "Hoy" : `${d.getDate()}/${d.getMonth() + 1}`;
+      reversed.push({ label, value: running });
+      running -= deltasByDay[iso] ?? 0;
+    }
+    points.push(...reversed.reverse());
+
     return {
-      cash: m.realCash,
-      realBalance: m.realBalance,
-      reserved: m.reservedGoals,
-      committed: m.committed,
-      available: m.available,
-      futureInstallments: m.futureInstallmentsDebt,
-      currency: primaryCurr,
+      monthlyFlow: {
+        income: curIncome,
+        expense: curExpense,
+        net: curIncome - curExpense,
+        incomePct,
+        expensePct,
+      },
+      balanceTrend: points,
     };
-  }, [accounts, goals, recurringExpenses, displayCurrencies, metricsByCurrency]);
+  }, [transactions, primaryCurrency, primaryMetrics.netWorth]);
+
+  const recentTransactions = useMemo(
+    () => transactions.slice(0, 4),
+    [transactions],
+  );
+
+  const activeRecurring = useMemo(
+    () => recurringExpenses.filter((r) => r.isActive),
+    [recurringExpenses],
+  );
 
   const handleOpenSetBudget = (catId?: string, currentAmount?: number) => {
+    hapticSelection();
     const defaultCat = catId || expenseCategories[0]?.id || "";
     setBudgetCatId(defaultCat);
     setBudgetAmountStr(currentAmount ? numberToMoneyInput(currentAmount) : "");
@@ -424,733 +544,1115 @@ export default function DashboardScreen() {
     setBudgetMutation.mutate(
       {
         categoryId: budgetCatId,
-        currency: displayCurrencies[0] || "ARS",
+        currency: primaryCurrency,
         amount: parsed,
       },
       {
-        onSuccess: () => setShowBudgetModal(false),
+        onSuccess: () => {
+          setShowBudgetModal(false);
+          showToast({
+            type: "success",
+            title: "Presupuesto guardado",
+            message: "Te avisaremos al alcanzar el 80% y 100%.",
+          });
+        },
+        onError: () => {
+          showToast({ type: "error", title: "No se pudo guardar el presupuesto" });
+        },
       },
     );
   };
 
+  // Cuotas futuras en moneda principal (prioriza planes activos cargados para estar 100% sincronizado)
+  const futureInstallmentsAmount = useMemo(() => {
+    const currAccountIds = new Set(
+      accounts
+        .filter((a) => (a.currency || "ARS") === primaryCurrency && a.type === "credit")
+        .map((a) => a.id),
+    );
+    if (installmentsData?.data && currAccountIds.size > 0) {
+      const fromPlans = installmentsData.data
+        .filter((i) => i.status === "active" && currAccountIds.has(i.accountId))
+        .reduce((sum, i) => {
+          const rem =
+            i.remainingAmountCents != null
+              ? Math.max(0, i.remainingAmountCents) / 100
+              : Math.max(
+                  0,
+                  i.totalAmount -
+                    i.installmentAmount * (i.paidInstallmentsCount ?? 0),
+                );
+          return sum + rem;
+        }, 0);
+      return Math.max(fromPlans, primaryMetrics.futureInstallmentsDebt);
+    }
+    return primaryMetrics.futureInstallmentsDebt;
+  }, [accounts, installmentsData?.data, primaryCurrency, primaryMetrics.futureInstallmentsDebt]);
+
+  const totalFundsBar = Math.max(
+    primaryMetrics.available +
+      primaryMetrics.reservedGoals +
+      primaryMetrics.committed +
+      futureInstallmentsAmount,
+    1,
+  );
+  const availShare = Math.round((primaryMetrics.available / totalFundsBar) * 100);
+  const reservedShare = Math.round((primaryMetrics.reservedGoals / totalFundsBar) * 100);
+  const committedShare = Math.round((primaryMetrics.committed / totalFundsBar) * 100);
+  const futureShare =
+    futureInstallmentsAmount > 0
+      ? Math.max(2, Math.round((futureInstallmentsAmount / totalFundsBar) * 100))
+      : 0;
+  const netWorthAfterInstallments =
+    primaryMetrics.netWorth - futureInstallmentsAmount;
+
+  const isInitialLoading = loadingAccounts && accounts.length === 0;
+
   return (
     <SafeAreaView edges={["top"]} className="flex-1 bg-surface-900">
-      <ScrollView
-        className="flex-1"
-        contentContainerClassName="px-4 pb-8"
-        showsVerticalScrollIndicator={false}
-      >
-        {/* ── Header: Multi-Moneda ───────────────────────────── */}
-        <View className="pt-6 pb-6">
-          <View className="flex-row items-center justify-between mb-4 bg-surface-800 border border-surface-600/60 px-2.5 py-2 rounded-2xl">
-            <View className="flex-row items-center gap-2 flex-1 mr-2">
-              <Pressable
-                onPress={toggleSidebar}
-                accessibilityLabel="Abrir menú lateral"
-                className="w-8 h-8 rounded-xl bg-primary-600/15 items-center justify-center active:opacity-80"
-              >
-                <MaterialCommunityIcons
-                  name="menu"
-                  size={18}
-                  color={colors.primary[600]}
-                />
-              </Pressable>
+      {/* ── Top Bar minimalista ───────────────────────────────── */}
+      <View className="flex-row items-center justify-between px-5 pt-3 pb-2.5">
+        <View className="flex-row items-center gap-2.5 flex-1 mr-2">
+          <PressableScale
+            onPress={toggleSidebar}
+            haptic="light"
+            scaleTo={0.94}
+            accessibilityLabel="Abrir menú lateral"
+            className="w-10 h-10 rounded-[13px] bg-surface-800 border border-surface-600/80 items-center justify-center"
+            style={{ borderCurve: "continuous" }}
+          >
+            <MaterialCommunityIcons
+              name="menu"
+              size={20}
+              color={colors.text.primary}
+            />
+          </PressableScale>
 
-              {auth.currentUser ? (
-                <Pressable
-                  onPress={() => setShowProfileModal(true)}
-                  className="flex-row items-center gap-2 flex-1 active:opacity-70 py-0.5"
-                  accessibilityLabel="Ver perfil de usuario"
-                >
-                  {auth.currentUser.photoURL ? (
-                    <Image
-                      source={{ uri: auth.currentUser.photoURL }}
-                      className="w-6 h-6 rounded-full"
-                    />
-                  ) : (
-                    <MaterialCommunityIcons
-                      name="account-circle-outline"
-                      size={20}
-                      color={colors.primary[600]}
-                    />
-                  )}
-                  <Typography
-                    variant="caption"
-                    numberOfLines={1}
-                    className="font-medium text-text-primary flex-1"
-                  >
-                    {auth.currentUser.displayName || auth.currentUser.email}
-                  </Typography>
-                  <MaterialCommunityIcons
-                    name="chevron-right"
-                    size={16}
-                    color={colors.text.muted}
-                  />
-                </Pressable>
-              ) : (
-                <Pressable
-                  onPress={toggleSidebar}
-                  className="flex-row items-center gap-1.5 flex-1 py-0.5"
-                >
-                  <Typography
-                    variant="caption"
-                    className="font-semibold text-text-primary"
-                  >
-                    Menú y Navegación
-                  </Typography>
-                </Pressable>
-              )}
-            </View>
-
-            <View className="flex-row items-center gap-1.5">
-              <Pressable
-                onPress={() => setPersonalizationOpen(true)}
-                accessibilityLabel="Personalizar temas y pestañas"
-                className="w-7 h-7 rounded-xl bg-primary-600/15 items-center justify-center active:opacity-80"
-              >
-                <MaterialCommunityIcons
-                  name="palette-swatch-outline"
-                  size={15}
-                  color={colors.primary[600]}
-                />
-              </Pressable>
-              <ThemeToggle variant="icon" />
-              <Pressable
-                onPress={() => setShowInfoModal(true)}
-                accessibilityLabel="Información de la app"
-                className="w-7 h-7 rounded-xl bg-surface-700 items-center justify-center active:bg-surface-600"
-              >
-                <MaterialCommunityIcons
-                  name="information-outline"
-                  size={15}
-                  color={colors.text.secondary}
-                />
-              </Pressable>
-              {auth.currentUser && (
-                <Pressable
-                  onPress={() => signOut(auth)}
-                  className="flex-row items-center gap-1 px-2 py-1 rounded-xl bg-surface-700 active:bg-surface-600"
-                >
-                  <MaterialCommunityIcons
-                    name="logout"
-                    size={14}
-                    color={colors.text.secondary}
-                  />
-                </Pressable>
-              )}
-            </View>
-          </View>
-
-          <View className="flex-row items-center justify-between mb-3">
-            <View className="flex-row items-center gap-2">
-              <Typography
-                variant="caption"
-                className="font-semibold uppercase tracking-wider text-text-secondary"
-              >
-                Balance total (Patrimonio)
-              </Typography>
-              <Pressable
-                onPress={togglePrivacyMode}
-                accessibilityLabel="Alternar modo privacidad"
-                className="w-7 h-7 rounded-lg bg-surface-800 border border-surface-600/60 items-center justify-center active:opacity-80"
-              >
-                <MaterialCommunityIcons
-                  name={privacyMode ? "eye-off-outline" : "eye-outline"}
-                  size={15}
-                  color={colors.text.secondary}
-                />
-              </Pressable>
-            </View>
-            <Pressable
-              onPress={() => router.push("/transaction/new")}
-              accessibilityLabel="Agregar gasto o ingreso"
-              className="w-11 h-11 rounded-full bg-primary-600 items-center justify-center active:opacity-80"
-            >
-              <MaterialCommunityIcons
-                name="plus"
-                size={24}
-                color={colors.white}
+          <Pressable
+            onPress={() => {
+              hapticSelection();
+              if (auth.currentUser) setShowProfileModal(true);
+              else toggleSidebar();
+            }}
+            className="flex-row items-center gap-2.5 flex-1 min-w-0 active:opacity-75"
+            accessibilityLabel="Ver perfil de usuario"
+          >
+            {auth.currentUser?.photoURL ? (
+              <Image
+                source={{ uri: auth.currentUser.photoURL }}
+                className="w-9 h-9 rounded-full"
               />
-            </Pressable>
-          </View>
-
-          {displayCurrencies.length === 1 ? (
-            <View>
+            ) : (
+              <View className="w-9 h-9 rounded-full bg-primary-600/12 items-center justify-center">
+                <Typography className="text-xs font-bold text-primary-600">
+                  {(auth.currentUser?.displayName || auth.currentUser?.email || "U")
+                    .slice(0, 2)
+                    .toUpperCase()}
+                </Typography>
+              </View>
+            )}
+            <View className="flex-1 min-w-0">
+              <Typography variant="caption" muted className="text-[11px]">
+                Bienvenido
+              </Typography>
               <Typography
+                variant="h3"
                 numberOfLines={1}
-                adjustsFontSizeToFit
-                className={`text-4xl font-bold ${
-                  (balancesByCurrency[displayCurrencies[0]] ?? 0) >= 0
-                    ? "text-text-primary"
-                    : "text-danger-500"
-                }`}
+                className="text-[14px]"
               >
-                {formatAmount(
-                  balancesByCurrency[displayCurrencies[0]] ?? 0,
-                  displayCurrencies[0],
-                )}
-              </Typography>
-              <Typography variant="caption" muted className="mt-1">
-                {goalsByCurrency[displayCurrencies[0]] > 0 &&
-                debtByCurrency[displayCurrencies[0]] > 0
-                  ? `+${formatAmount(goalsByCurrency[displayCurrencies[0]], displayCurrencies[0])} en metas • -${formatAmount(debtByCurrency[displayCurrencies[0]], displayCurrencies[0])} en saldos negativos/deuda`
-                  : goalsByCurrency[displayCurrencies[0]] > 0
-                    ? `Incluye ${formatAmount(goalsByCurrency[displayCurrencies[0]], displayCurrencies[0])} en metas de ahorro`
-                    : debtByCurrency[displayCurrencies[0]] > 0
-                      ? `Resta -${formatAmount(debtByCurrency[displayCurrencies[0]], displayCurrencies[0])} de saldos negativos/deuda`
-                      : `Moneda: ${displayCurrencies[0]}`}
+                {auth.currentUser?.displayName ||
+                  auth.currentUser?.email?.split("@")[0] ||
+                  "UNPO Finanzas"}
               </Typography>
             </View>
-          ) : (
-            <View className="flex-row flex-wrap gap-2.5">
-              {displayCurrencies.map((curr) => {
-                const bal = balancesByCurrency[curr] ?? 0;
-                const saved = goalsByCurrency[curr] ?? 0;
-                const debt = debtByCurrency[curr] ?? 0;
-                return (
-                  <View
-                    key={curr}
-                    className="flex-1 min-w-[140px] bg-surface-800 border border-surface-600/70 p-3.5 rounded-2xl shadow-sm"
-                  >
-                    <View className="flex-row items-center justify-between mb-1.5">
-                      <Typography
-                        variant="caption"
-                        muted
-                        className="font-semibold"
-                      >
-                        {curr === "ARS"
-                          ? "Pesos"
-                          : curr === "USD"
-                            ? "Dólares"
-                            : "Euros"}
-                      </Typography>
-                      <View className="px-1.5 py-0.5 rounded bg-surface-700">
-                        <Typography className="text-[10px] font-bold text-text-secondary">
-                          {curr}
-                        </Typography>
-                      </View>
-                    </View>
-                    <Typography
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      className={`text-xl font-bold ${
-                        bal >= 0 ? "text-text-primary" : "text-danger-500"
-                      }`}
-                    >
-                      {formatAmount(bal, curr)}
-                    </Typography>
-                    {(saved > 0 || debt > 0) && (
-                      <Typography
-                        variant="caption"
-                        muted
-                        className="text-[10px] mt-0.5"
-                      >
-                        {saved > 0 ? `+${formatAmount(saved, curr)} metas` : ""}
-                        {saved > 0 && debt > 0 ? " • " : ""}
-                        {debt > 0 ? `-${formatAmount(debt, curr)} deuda` : ""}
-                      </Typography>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-          )}
+          </Pressable>
         </View>
 
-        {/* ── Clasificación de Fondos: Disponible, Reservado, Comprometido ── */}
-        {dashboardSections.fundsDistribution && (
-          <View className="mb-6">
-            <View className="flex-row items-center justify-between mb-2">
-              <Typography
-                variant="label"
-                className="text-xs uppercase tracking-wider text-text-secondary"
-              >
-                Distribución de fondos ({fundsClassification.currency})
-              </Typography>
-            </View>
-            <Card className="p-3 gap-2.5">
-              {/* Disponible */}
-              <View className="flex-row items-center justify-between bg-success-500/10 p-3 rounded-2xl border border-success-500/20">
-                <View className="flex-row items-center gap-3 flex-1 mr-3">
-                  <View className="w-10 h-10 rounded-xl bg-success-500/15 items-center justify-center shrink-0">
-                    <MaterialCommunityIcons
-                      name="check-circle-outline"
-                      size={20}
-                      color="#17b26a"
-                    />
-                  </View>
-                  <View className="flex-1">
-                    <Typography className="text-sm font-semibold text-success-500">
-                      Disponible
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      muted
-                      className="text-[11px] mt-0.5"
-                    >
-                      Libre de deudas
-                    </Typography>
-                  </View>
-                </View>
-                <Typography
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  className="font-bold text-lg text-success-500 text-right shrink-0"
-                >
-                  {formatAmount(
-                    fundsClassification.available,
-                    fundsClassification.currency,
-                  )}
-                </Typography>
-              </View>
+        <View className="flex-row items-center gap-1.5">
+          <PressableScale
+            onPress={togglePrivacyMode}
+            haptic="selection"
+            scaleTo={0.92}
+            accessibilityLabel="Alternar modo privacidad"
+            className="w-9 h-9 rounded-full bg-surface-800 border border-surface-600/80 items-center justify-center"
+          >
+            <MaterialCommunityIcons
+              name={privacyMode ? "eye-off-outline" : "eye-outline"}
+              size={18}
+              color={privacyMode ? colors.primary[600] : colors.text.secondary}
+            />
+          </PressableScale>
+          <PressableScale
+            onPress={() => setPersonalizationOpen(true)}
+            haptic="selection"
+            scaleTo={0.92}
+            accessibilityLabel="Personalizar temas y pestañas"
+            className="w-9 h-9 rounded-full bg-surface-800 border border-surface-600/80 items-center justify-center"
+          >
+            <MaterialCommunityIcons
+              name="palette-swatch-outline"
+              size={17}
+              color={colors.primary[600]}
+            />
+          </PressableScale>
+          <PressableScale
+            onPress={() => setShowInfoModal(true)}
+            haptic="selection"
+            scaleTo={0.92}
+            accessibilityLabel="Información de la app y respaldos"
+            className="w-9 h-9 rounded-full bg-surface-800 border border-surface-600/80 items-center justify-center"
+          >
+            <MaterialCommunityIcons
+              name="cog-outline"
+              size={18}
+              color={colors.text.secondary}
+            />
+          </PressableScale>
+        </View>
+      </View>
 
-              {/* Reservado */}
-              <View className="flex-row items-center justify-between bg-primary-600/10 p-3 rounded-2xl border border-primary-600/20">
-                <View className="flex-row items-center gap-3 flex-1 mr-3">
-                  <View className="w-10 h-10 rounded-xl bg-primary-600/15 items-center justify-center shrink-0">
-                    <MaterialCommunityIcons
-                      name="piggy-bank-outline"
-                      size={20}
-                      color={colors.primary[600]}
-                    />
-                  </View>
-                  <View className="flex-1">
-                    <Typography className="text-sm font-semibold text-primary-600">
-                      Reservado
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      muted
-                      className="text-[11px] mt-0.5"
-                    >
-                      En metas activas
-                    </Typography>
-                  </View>
-                </View>
-                <Typography
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  className="font-bold text-lg text-primary-600 text-right shrink-0"
-                >
-                  {formatAmount(
-                    fundsClassification.reserved,
-                    fundsClassification.currency,
-                  )}
-                </Typography>
-              </View>
-
-              {/* Comprometido */}
-              <View className="flex-row items-center justify-between bg-warning-500/10 p-3 rounded-2xl border border-warning-500/20">
-                <View className="flex-row items-center gap-3 flex-1 mr-3">
-                  <View className="w-10 h-10 rounded-xl bg-warning-500/15 items-center justify-center shrink-0">
-                    <MaterialCommunityIcons
-                      name="clock-alert-outline"
-                      size={20}
-                      color="#f79009"
-                    />
-                  </View>
-                  <View className="flex-1">
-                    <Typography className="text-sm font-semibold text-warning-500">
-                      Comprometido
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      muted
-                      className="text-[11px] mt-0.5"
-                    >
-                      Fijos y tarjetas
-                    </Typography>
-                  </View>
-                </View>
-                <Typography
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  className="font-bold text-lg text-warning-500 text-right shrink-0"
-                >
-                  {formatAmount(
-                    fundsClassification.committed,
-                    fundsClassification.currency,
-                  )}
-                </Typography>
-              </View>
-            </Card>
-          </View>
-        )}
-
-        {/* ── Presupuestos Mensuales por Categoría ───────────── */}
-        {dashboardSections.budgets && (
-          <View className="mb-6 gap-3">
-            <View className="flex-row items-center justify-between mb-1">
+      {isInitialLoading ? (
+        <DashboardSkeleton />
+      ) : (
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="px-5 pt-2 pb-10 gap-5"
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.primary[500]}
+            />
+          }
+        >
+          {/* ── 1. Hero Card: Patrimonio Neto & Acciones Rápidas ── */}
+          <Card variant="hero" padding="lg" className="gap-4">
+            {/* Selector de moneda si hay múltiples */}
+            <View className="flex-row items-center justify-between gap-2">
               <View className="flex-row items-center gap-2">
-                <Typography variant="h2">Presupuestos del mes</Typography>
+                <Typography variant="label" muted>
+                  Patrimonio neto
+                </Typography>
+                {displayCurrencies.length === 1 && (
+                  <Badge size="xs" variant="neutral" label={primaryCurrency} />
+                )}
               </View>
-              <Typography
-                variant="caption"
-                className="text-primary-600 font-semibold"
-                onPress={() => handleOpenSetBudget()}
-              >
-                + Configurar
-              </Typography>
-            </View>
 
-            {loadingBudgets ? (
-              <ActivityIndicator color={colors.primary[500]} />
-            ) : budgets.length === 0 ? (
-              <Pressable onPress={() => handleOpenSetBudget()}>
-                <Card className="flex-row items-center justify-between p-3.5">
-                  <View className="flex-row items-center gap-3 flex-1 mr-2">
-                    <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
-                      <MaterialCommunityIcons
-                        name="chart-pie"
-                        size={18}
-                        color={colors.primary[600]}
-                      />
-                    </View>
-                    <View className="flex-1">
-                      <Typography className="font-semibold text-sm text-text-primary">
-                        Fija límites de gasto mensual
-                      </Typography>
-                      <Typography variant="caption" muted>
-                        Recibe alertas al 80% y 100% de tu presupuesto
-                      </Typography>
-                    </View>
-                  </View>
-                  <MaterialCommunityIcons
-                    name="chevron-right"
-                    size={20}
-                    color={colors.text.muted}
-                  />
-                </Card>
-              </Pressable>
-            ) : (
-              budgets.map((b) => {
-                const spent = b.spentAmount ?? 0;
-                const limitAmount = b.amount;
-                const pct =
-                  b.percentage ??
-                  (limitAmount > 0
-                    ? Math.round((spent / limitAmount) * 100)
-                    : 0);
-                const isDanger = pct >= 100;
-                const isWarning = pct >= 80 && pct < 100;
-
-                return (
-                  <Pressable
-                    key={b.id}
-                    onPress={() => handleOpenSetBudget(b.categoryId, b.amount)}
-                  >
-                    <Card className="gap-2.5 p-3.5">
-                      <View className="flex-row items-center justify-between">
-                        <View className="flex-row items-center gap-2.5 flex-1 pr-2">
-                          <View
-                            className="w-8 h-8 rounded-xl items-center justify-center"
-                            style={{
-                              backgroundColor: `${b.categoryColor || colors.primary[500]}20`,
-                            }}
-                          >
-                            <MaterialCommunityIcons
-                              name={
-                                (b.categoryIcon as keyof typeof MaterialCommunityIcons.glyphMap) ||
-                                "tag"
-                              }
-                              size={16}
-                              color={b.categoryColor || colors.primary[500]}
-                            />
-                          </View>
-                          <Typography
-                            className="font-semibold text-sm text-text-primary flex-1"
-                            numberOfLines={1}
-                          >
-                            {b.categoryName || "Categoría"}
-                          </Typography>
-                        </View>
-
-                        <View
-                          className={`px-2 py-0.5 rounded-full ${
-                            isDanger
-                              ? "bg-danger-500/15"
-                              : isWarning
-                                ? "bg-warning-500/15"
-                                : "bg-success-500/15"
+              {displayCurrencies.length > 1 ? (
+                <View className="flex-row items-center gap-1 bg-surface-700/80 p-0.5 rounded-full">
+                  {displayCurrencies.map((curr) => {
+                    const active = curr === primaryCurrency;
+                    return (
+                      <Pressable
+                        key={curr}
+                        onPress={() => {
+                          hapticSelection();
+                          setSelectedCurrency(curr);
+                        }}
+                        className={`px-2.5 py-1 rounded-full ${
+                          active ? "bg-surface-800" : ""
+                        }`}
+                      >
+                        <Typography
+                          className={`text-[11px] ${
+                            active
+                              ? "font-bold text-primary-600"
+                              : "font-medium text-text-muted"
                           }`}
                         >
-                          <Typography
-                            className={`text-xs font-bold ${
-                              isDanger
-                                ? "text-danger-500"
-                                : isWarning
-                                  ? "text-warning-500"
-                                  : "text-success-500"
-                            }`}
-                          >
-                            {pct}%
-                          </Typography>
-                        </View>
-                      </View>
+                          {curr}
+                        </Typography>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
+                <Pressable
+                  onPress={() => router.navigate("/networth" as any)}
+                  className="flex-row items-center gap-1 active:opacity-70"
+                >
+                  <Typography className="text-[11px] font-semibold text-primary-600">
+                    Detalle
+                  </Typography>
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={14}
+                    color={colors.primary[600]}
+                  />
+                </Pressable>
+              )}
+            </View>
 
-                      {/* Barra de progreso */}
-                      <View className="h-2 bg-surface-700 rounded-full overflow-hidden">
-                        <View
-                          className={`h-full rounded-full ${
-                            isDanger
-                              ? "bg-danger-500"
-                              : isWarning
-                                ? "bg-warning-500"
-                                : "bg-success-500"
-                          }`}
-                          style={{ width: `${Math.min(100, pct)}%` }}
+            {/* Cifra principal */}
+            <View className="gap-1.5">
+              <Typography
+                variant="display"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                className={
+                  primaryMetrics.netWorth >= 0
+                    ? "text-text-primary"
+                    : "text-danger-500"
+                }
+              >
+                {formatAmount(primaryMetrics.netWorth, primaryCurrency)}
+              </Typography>
+
+              <View className="flex-row flex-wrap items-center gap-2">
+                <Badge
+                  size="sm"
+                  variant="success"
+                  dot
+                  label={`Disponible ${formatAmount(primaryMetrics.available, primaryCurrency)}`}
+                />
+                {primaryMetrics.immediateDebt > 0 && (
+                  <Badge
+                    size="sm"
+                    variant="warning"
+                    label={`Deuda ${formatAmount(primaryMetrics.immediateDebt, primaryCurrency)}`}
+                  />
+                )}
+              </View>
+            </View>
+
+            {/* Acciones rápidas estilo Revolut */}
+            <View className="flex-row items-center justify-between pt-2 border-t border-surface-600/60 gap-2">
+              {[
+                {
+                  label: "Gasto",
+                  icon: "arrow-top-right" as IconName,
+                  color: colors.danger[500],
+                  bg: `${colors.danger[500]}16`,
+                  onPress: () =>
+                    router.push({
+                      pathname: "/transaction/new",
+                      params: { type: "expense" },
+                    }),
+                },
+                {
+                  label: "Ingreso",
+                  icon: "arrow-bottom-left" as IconName,
+                  color: colors.success[500],
+                  bg: `${colors.success[500]}16`,
+                  onPress: () =>
+                    router.push({
+                      pathname: "/transaction/new",
+                      params: { type: "income" },
+                    }),
+                },
+                {
+                  label: "Transferir",
+                  icon: "swap-horizontal" as IconName,
+                  color: colors.info[500],
+                  bg: `${colors.info[500]}16`,
+                  onPress: () =>
+                    router.push({
+                      pathname: "/transaction/new",
+                      params: { type: "transfer" },
+                    }),
+                },
+                {
+                  label: "Nueva cta",
+                  icon: "credit-card-plus-outline" as IconName,
+                  color: colors.primary[600],
+                  bg: `${colors.primary[600]}16`,
+                  onPress: () => router.push("/accounts/new"),
+                },
+              ].map((action) => (
+                <PressableScale
+                  key={action.label}
+                  onPress={action.onPress}
+                  haptic="light"
+                  scaleTo={0.94}
+                  className="flex-1 items-center gap-1.5 py-1.5"
+                >
+                  <View
+                    className="w-11 h-11 rounded-[15px] items-center justify-center"
+                    style={{
+                      backgroundColor: action.bg,
+                      borderCurve: "continuous",
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name={action.icon}
+                      size={20}
+                      color={action.color}
+                    />
+                  </View>
+                  <Typography className="text-[11px] font-semibold text-text-secondary">
+                    {action.label}
+                  </Typography>
+                </PressableScale>
+              ))}
+            </View>
+          </Card>
+
+          {/* ── 2. Resumen de Flujo Mensual + Evolución ────────── */}
+          <Card padding="md" className="gap-3.5">
+            <View className="flex-row items-center justify-between">
+              <View>
+                <Typography variant="label" muted>
+                  Flujo del mes ({primaryCurrency})
+                </Typography>
+                <Typography
+                  variant="h2"
+                  tabular
+                  className={`mt-0.5 ${
+                    monthlyFlow.net >= 0
+                      ? "text-success-600"
+                      : "text-danger-500"
+                  }`}
+                >
+                  {monthlyFlow.net >= 0 ? "+" : ""}
+                  {formatAmount(monthlyFlow.net, primaryCurrency)}
+                </Typography>
+              </View>
+              <PressableScale
+                onPress={() => router.navigate("/reports" as any)}
+                haptic="selection"
+                scaleTo={0.95}
+                className="flex-row items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface-700/80"
+              >
+                <MaterialCommunityIcons
+                  name="chart-areaspline"
+                  size={14}
+                  color={colors.primary[600]}
+                />
+                <Typography className="text-[11px] font-semibold text-primary-600">
+                  Reportes
+                </Typography>
+              </PressableScale>
+            </View>
+
+            {/* Ingresos vs Gastos del mes */}
+            <View className="flex-row gap-2.5">
+              <View
+                className="flex-1 bg-surface-700/60 p-3 rounded-[14px] gap-1"
+                style={{ borderCurve: "continuous" }}
+              >
+                <View className="flex-row items-center justify-between">
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Ingresos
+                  </Typography>
+                  {monthlyFlow.incomePct !== null && (
+                    <Typography
+                      className={`text-[10px] font-bold ${
+                        monthlyFlow.incomePct >= 0
+                          ? "text-success-600"
+                          : "text-danger-500"
+                      }`}
+                    >
+                      {monthlyFlow.incomePct >= 0 ? "+" : ""}
+                      {monthlyFlow.incomePct}%
+                    </Typography>
+                  )}
+                </View>
+                <Typography
+                  variant="numeric"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-[15px] text-success-600"
+                >
+                  {formatAmount(monthlyFlow.income, primaryCurrency)}
+                </Typography>
+              </View>
+
+              <View
+                className="flex-1 bg-surface-700/60 p-3 rounded-[14px] gap-1"
+                style={{ borderCurve: "continuous" }}
+              >
+                <View className="flex-row items-center justify-between">
+                  <Typography variant="caption" muted className="text-[11px]">
+                    Gastos
+                  </Typography>
+                  {monthlyFlow.expensePct !== null && (
+                    <Typography
+                      className={`text-[10px] font-bold ${
+                        monthlyFlow.expensePct <= 0
+                          ? "text-success-600"
+                          : "text-danger-500"
+                      }`}
+                    >
+                      {monthlyFlow.expensePct >= 0 ? "+" : ""}
+                      {monthlyFlow.expensePct}%
+                    </Typography>
+                  )}
+                </View>
+                <Typography
+                  variant="numeric"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-[15px] text-danger-500"
+                >
+                  {formatAmount(monthlyFlow.expense, primaryCurrency)}
+                </Typography>
+              </View>
+            </View>
+
+            {/* Mini gráfico de evolución del balance (7 días) */}
+            {balanceTrend.length > 1 && (
+              <View className="pt-1">
+                <SparklineChart
+                  data={balanceTrend}
+                  height={76}
+                  color={
+                    monthlyFlow.net >= 0
+                      ? colors.success[500]
+                      : colors.primary[500]
+                  }
+                  currency={primaryCurrency}
+                  privacyMode={privacyMode}
+                  compact
+                />
+                <View className="flex-row justify-between px-1 mt-0.5">
+                  <Typography variant="caption" muted className="text-[10px]">
+                    {balanceTrend[0]?.label}
+                  </Typography>
+                  <Typography variant="caption" muted className="text-[10px]">
+                    Evolución 7 días
+                  </Typography>
+                  <Typography variant="caption" muted className="text-[10px]">
+                    Hoy
+                  </Typography>
+                </View>
+              </View>
+            )}
+          </Card>
+
+          {/* ── 3. Distribución de Fondos (4 vías con Cuotas Futuras) ── */}
+          {dashboardSections.fundsDistribution && (
+            <Card padding="md" className="gap-3.5">
+              <View className="flex-row items-center justify-between">
+                <Typography variant="label" muted>
+                  Distribución de fondos ({primaryCurrency})
+                </Typography>
+                <Typography variant="caption" muted className="text-[11px]">
+                  Patrimonio y cuotas
+                </Typography>
+              </View>
+
+              {/* Barra proporcional segmentada */}
+              <View className="h-2.5 flex-row rounded-full overflow-hidden bg-surface-700 gap-0.5">
+                {availShare > 0 && (
+                  <View
+                    style={{
+                      flex: availShare,
+                      backgroundColor: colors.success[500],
+                    }}
+                  />
+                )}
+                {reservedShare > 0 && (
+                  <View
+                    style={{
+                      flex: reservedShare,
+                      backgroundColor: colors.primary[500],
+                    }}
+                  />
+                )}
+                {committedShare > 0 && (
+                  <View
+                    style={{
+                      flex: committedShare,
+                      backgroundColor: colors.warning[500],
+                    }}
+                  />
+                )}
+                {futureShare > 0 && (
+                  <View
+                    style={{
+                      flex: futureShare,
+                      backgroundColor: colors.danger[500],
+                    }}
+                  />
+                )}
+              </View>
+
+              {/* Grilla 2x2 para máxima legibilidad */}
+              <View className="gap-2.5">
+                <View className="flex-row gap-2.5">
+                  <View
+                    className="flex-1 bg-surface-700/55 px-3 py-2.5 rounded-[14px] gap-0.5"
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <View className="flex-row items-center gap-1.5">
+                      <View
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: colors.success[500] }}
+                      />
+                      <Typography variant="caption" muted className="text-[11px]">
+                        Disponible
+                      </Typography>
+                    </View>
+                    <Typography
+                      variant="numeric"
+                      className="text-[14px] text-success-600 mt-0.5"
+                    >
+                      {formatAmount(primaryMetrics.available, primaryCurrency)}
+                    </Typography>
+                  </View>
+
+                  <View
+                    className="flex-1 bg-surface-700/55 px-3 py-2.5 rounded-[14px] gap-0.5"
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <View className="flex-row items-center gap-1.5">
+                      <View
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: colors.primary[500] }}
+                      />
+                      <Typography variant="caption" muted className="text-[11px]">
+                        Reservado
+                      </Typography>
+                    </View>
+                    <Typography
+                      variant="numeric"
+                      className="text-[14px] text-primary-600 mt-0.5"
+                    >
+                      {formatAmount(primaryMetrics.reservedGoals, primaryCurrency)}
+                    </Typography>
+                  </View>
+                </View>
+
+                <View className="flex-row gap-2.5">
+                  <View
+                    className="flex-1 bg-surface-700/55 px-3 py-2.5 rounded-[14px] gap-0.5"
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <View className="flex-row items-center gap-1.5">
+                      <View
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: colors.warning[500] }}
+                      />
+                      <Typography variant="caption" muted className="text-[11px]">
+                        Comprometido
+                      </Typography>
+                    </View>
+                    <Typography
+                      variant="numeric"
+                      className="text-[14px] text-warning-600 mt-0.5"
+                    >
+                      {formatAmount(primaryMetrics.committed, primaryCurrency)}
+                    </Typography>
+                  </View>
+
+                  <View
+                    className="flex-1 bg-danger-500/10 border border-danger-500/20 px-3 py-2.5 rounded-[14px] gap-0.5"
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <View className="flex-row items-center gap-1.5">
+                      <View
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: colors.danger[500] }}
+                      />
+                      <Typography variant="caption" muted className="text-[11px]">
+                        Cuotas futuras
+                      </Typography>
+                    </View>
+                    <Typography
+                      variant="numeric"
+                      className="text-[14px] text-danger-500 mt-0.5"
+                    >
+                      {futureInstallmentsAmount > 0
+                        ? `-${formatAmount(futureInstallmentsAmount, primaryCurrency)}`
+                        : formatAmount(0, primaryCurrency)}
+                    </Typography>
+                  </View>
+                </View>
+              </View>
+
+              {/* Patrimonio neto real descontando cuotas futuras */}
+              {futureInstallmentsAmount > 0 && (
+                <View className="flex-row items-center justify-between pt-2.5 border-t border-surface-600/60 gap-2">
+                  <Typography variant="caption" muted className="text-[11px] flex-1">
+                    Patrimonio neto tras cuotas futuras
+                  </Typography>
+                  <Typography
+                    variant="numeric"
+                    className={`text-[13px] ${
+                      netWorthAfterInstallments >= 0
+                        ? "text-text-primary"
+                        : "text-danger-500"
+                    }`}
+                  >
+                    {formatAmount(netWorthAfterInstallments, primaryCurrency)}
+                  </Typography>
+                </View>
+              )}
+            </Card>
+          )}
+
+          {/* ── 4. Últimos Movimientos ─────────────────────────── */}
+          {recentTransactions.length > 0 && (
+            <View className="gap-2.5">
+              <SectionHeader
+                title="Últimos movimientos"
+                actionLabel="Ver todos"
+                onAction={() => router.navigate("/activity" as any)}
+              />
+              <Card padding="none" className="overflow-hidden">
+                {recentTransactions.map((tx, idx) => {
+                  const cat = categoryMap[tx.categoryId];
+                  const acc = accountMap[tx.accountId];
+                  const isIncome = tx.type === "income";
+                  const isTransfer = tx.type === "transfer";
+                  const iconColor =
+                    cat?.color ??
+                    (isIncome
+                      ? colors.success[500]
+                      : isTransfer
+                        ? colors.info[500]
+                        : colors.primary[500]);
+
+                  return (
+                    <Pressable
+                      key={tx.id}
+                      onPress={() => {
+                        hapticSelection();
+                        router.navigate("/activity" as any);
+                      }}
+                      className={`flex-row items-center gap-3 px-4 py-3 active:bg-surface-700/60 ${
+                        idx < recentTransactions.length - 1
+                          ? "border-b border-surface-600/50"
+                          : ""
+                      }`}
+                    >
+                      <View
+                        className="w-10 h-10 rounded-[12px] items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: `${iconColor}1A`,
+                          borderCurve: "continuous",
+                        }}
+                      >
+                        <MaterialCommunityIcons
+                          name={
+                            (cat?.icon as IconName) ||
+                            (isTransfer
+                              ? "swap-horizontal"
+                              : isIncome
+                                ? "arrow-bottom-left"
+                                : "cart-outline")
+                          }
+                          size={19}
+                          color={iconColor}
                         />
                       </View>
 
-                      <View className="flex-row justify-between">
+                      <View className="flex-1 min-w-0">
                         <Typography
-                          variant="caption"
-                          muted
-                          className="text-[11px]"
+                          variant="h3"
+                          className="text-[14px]"
+                          numberOfLines={1}
                         >
-                          Gastado: {formatCurrency(spent, b.currency)}
+                          {tx.description || cat?.name || "Movimiento"}
                         </Typography>
                         <Typography
                           variant="caption"
                           muted
-                          className="text-[11px] font-semibold text-text-primary"
+                          className="text-[11px] mt-0.5"
+                          numberOfLines={1}
                         >
-                          Límite: {formatCurrency(limitAmount, b.currency)}
+                          {acc?.name ?? "Cuenta"} ·{" "}
+                          {formatRelativeDate(tx.date || tx.createdAt)}
                         </Typography>
                       </View>
-                    </Card>
-                  </Pressable>
-                );
-              })
-            )}
-          </View>
-        )}
 
-        {/* ── Cuentas ────────────────────────────────────────── */}
-        {dashboardSections.accounts && (
-          <View className="mb-6 gap-3">
-            <View className="flex-row items-center justify-between mb-1">
-              <Typography variant="h2">Cuentas</Typography>
-              <Typography
-                variant="caption"
-                className="text-primary-600 font-semibold"
-                onPress={() => router.navigate("/accounts" as any)}
-              >
-                Ver todas
-              </Typography>
-            </View>
-
-            {loadingAccounts ? (
-              <ActivityIndicator color={colors.primary[500]} />
-            ) : sortedAccounts.length === 0 ? (
-              <Typography variant="caption" muted>
-                Aún no tienes cuentas. ¡Agrega una!
-              </Typography>
-            ) : (
-              sortedAccounts
-                .slice(0, 5)
-                .map((account) => (
-                  <AccountCard
-                    key={account.id}
-                    account={account}
-                    onPress={() => router.push(`/accounts/${account.id}`)}
-                  />
-                ))
-            )}
-          </View>
-        )}
-
-        {/* ── Metas ──────────────────────────────────────────── */}
-        {dashboardSections.goals && (
-          <View className="gap-3">
-            <View className="flex-row items-center justify-between mb-1">
-              <Typography variant="h2">Metas activas</Typography>
-              <Typography
-                variant="caption"
-                className="text-primary-600 font-semibold"
-                onPress={() => router.navigate("/goals" as any)}
-              >
-                Ver todas
-              </Typography>
-            </View>
-
-            {loadingGoals ? (
-              <ActivityIndicator color={colors.primary[500]} />
-            ) : sortedActiveGoals.length === 0 ? (
-              <Typography variant="caption" muted>
-                No hay metas activas.
-              </Typography>
-            ) : (
-              sortedActiveGoals
-                .slice(0, 3)
-                .map((goal) => (
-                  <GoalCard
-                    key={goal.id}
-                    goal={goal}
-                    onPress={() => router.push(`/goals/${goal.id}`)}
-                  />
-                ))
-            )}
-          </View>
-        )}
-
-        {/* ── Gastos e Ingresos Automáticos ──────────────────── */}
-        {dashboardSections.recurring && (
-          <View className="mt-6 gap-3">
-            <View className="flex-row items-center justify-between mb-1">
-              <View className="flex-row items-center gap-2">
-                <Typography variant="h2">Automáticos</Typography>
-              </View>
-              <Typography
-                variant="caption"
-                className="text-primary-600 font-semibold"
-                onPress={() => router.push("/recurring")}
-              >
-                Gestionar
-              </Typography>
-            </View>
-
-            {loadingRecurring ? (
-              <ActivityIndicator color={colors.primary[500]} />
-            ) : recurringExpenses.filter((r) => r.isActive).length === 0 ? (
-              <Pressable onPress={() => router.push("/recurring")}>
-                <Card className="flex-row items-center justify-between p-3.5">
-                  <View className="flex-row items-center gap-3 flex-1 mr-2">
-                    <View className="w-9 h-9 rounded-2xl bg-primary-600/15 items-center justify-center">
-                      <MaterialCommunityIcons
-                        name="calendar-sync"
-                        size={18}
-                        color={colors.primary[600]}
-                      />
-                    </View>
-                    <View className="flex-1">
-                      <Typography className="font-semibold text-sm text-text-primary">
-                        Configura tus gastos e ingresos fijos
+                      <Typography
+                        variant="numeric"
+                        className={`text-[14px] ${
+                          isIncome
+                            ? "text-success-600"
+                            : isTransfer
+                              ? "text-info-600"
+                              : "text-text-primary"
+                        }`}
+                      >
+                        {isIncome ? "+" : isTransfer ? "" : "-"}
+                        {formatAmount(tx.amount, tx.currency || "ARS")}
                       </Typography>
-                      <Typography variant="caption" muted>
-                        Guarda fecha, monto estimado, nombre y cuenta vinculada
-                      </Typography>
+                    </Pressable>
+                  );
+                })}
+              </Card>
+            </View>
+          )}
+
+          {/* ── 5. Presupuestos del mes ────────────────────────── */}
+          {dashboardSections.budgets && (
+            <View className="gap-2.5">
+              <SectionHeader
+                title="Presupuestos del mes"
+                actionLabel="+ Configurar"
+                onAction={() => handleOpenSetBudget()}
+              />
+
+              {loadingBudgets ? (
+                <ActivityIndicator color={colors.primary[500]} />
+              ) : budgets.length === 0 ? (
+                <PressableScale
+                  onPress={() => handleOpenSetBudget()}
+                  haptic="light"
+                >
+                  <Card
+                    padding="md"
+                    className="flex-row items-center justify-between gap-3"
+                  >
+                    <View className="flex-row items-center gap-3 flex-1">
+                      <View
+                        className="w-10 h-10 rounded-[13px] bg-primary-600/12 items-center justify-center"
+                        style={{ borderCurve: "continuous" }}
+                      >
+                        <MaterialCommunityIcons
+                          name="chart-arc"
+                          size={20}
+                          color={colors.primary[600]}
+                        />
+                      </View>
+                      <View className="flex-1">
+                        <Typography variant="h3" className="text-[14px]">
+                          Fija límites por categoría
+                        </Typography>
+                        <Typography variant="caption" muted>
+                          Alertas automáticas al 80% y 100%
+                        </Typography>
+                      </View>
                     </View>
-                  </View>
-                  <MaterialCommunityIcons
-                    name="chevron-right"
-                    size={20}
-                    color={colors.text.muted}
+                    <MaterialCommunityIcons
+                      name="chevron-right"
+                      size={18}
+                      color={colors.text.muted}
+                    />
+                  </Card>
+                </PressableScale>
+              ) : (
+                <View className="gap-2.5">
+                  {budgets.slice(0, 4).map((b) => {
+                    const spent = b.spentAmount ?? 0;
+                    const limitAmount = b.amount;
+                    const pct =
+                      b.percentage ??
+                      (limitAmount > 0
+                        ? Math.round((spent / limitAmount) * 100)
+                        : 0);
+                    const isDanger = pct >= 100;
+                    const isWarning = pct >= 80 && pct < 100;
+                    const barColor = isDanger
+                      ? colors.danger[500]
+                      : isWarning
+                        ? colors.warning[500]
+                        : colors.success[500];
+
+                    return (
+                      <PressableScale
+                        key={b.id}
+                        onPress={() => handleOpenSetBudget(b.categoryId, b.amount)}
+                        haptic="selection"
+                        scaleTo={0.98}
+                      >
+                        <Card padding="sm" className="gap-2.5">
+                          <View className="flex-row items-center justify-between gap-2">
+                            <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+                              <View
+                                className="w-8 h-8 rounded-[10px] items-center justify-center"
+                                style={{
+                                  backgroundColor: `${b.categoryColor || colors.primary[500]}1C`,
+                                  borderCurve: "continuous",
+                                }}
+                              >
+                                <MaterialCommunityIcons
+                                  name={
+                                    (b.categoryIcon as IconName) || "tag"
+                                  }
+                                  size={16}
+                                  color={b.categoryColor || colors.primary[500]}
+                                />
+                              </View>
+                              <Typography
+                                variant="h3"
+                                className="text-[14px] flex-1"
+                                numberOfLines={1}
+                              >
+                                {b.categoryName || "Categoría"}
+                              </Typography>
+                            </View>
+
+                            <Badge
+                              size="xs"
+                              variant={
+                                isDanger
+                                  ? "danger"
+                                  : isWarning
+                                    ? "warning"
+                                    : "success"
+                              }
+                              label={`${pct}%`}
+                            />
+                          </View>
+
+                          <AnimatedProgressBar
+                            progress={Math.min(100, pct)}
+                            color={barColor}
+                            height={6}
+                          />
+
+                          <View className="flex-row justify-between">
+                            <Typography variant="caption" muted className="text-[11px]">
+                              Gastado {formatAmount(spent, b.currency)}
+                            </Typography>
+                            <Typography
+                              variant="numeric"
+                              className="text-[11px] text-text-secondary"
+                            >
+                              Límite {formatAmount(limitAmount, b.currency)}
+                            </Typography>
+                          </View>
+                        </Card>
+                      </PressableScale>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* ── 6. Cuentas ─────────────────────────────────────── */}
+          {dashboardSections.accounts && (
+            <View className="gap-2.5">
+              <SectionHeader
+                title="Cuentas"
+                subtitle={`${sortedAccounts.length} activas`}
+                actionLabel="Ver todas"
+                onAction={() => router.navigate("/accounts" as any)}
+              />
+
+              {sortedAccounts.length === 0 ? (
+                <Card padding="md" className="items-center gap-2">
+                  <Typography variant="caption" muted>
+                    Aún no tienes cuentas registradas.
+                  </Typography>
+                  <Button
+                    title="Crear primera cuenta"
+                    size="sm"
+                    onPress={() => router.push("/accounts/new")}
                   />
                 </Card>
-              </Pressable>
-            ) : (
-              <>
-                {recurringExpenses
-                  .filter((r) => r.isActive)
-                  .map((item) => {
+              ) : (
+                <View className="gap-2.5">
+                  {sortedAccounts.slice(0, 4).map((account) => (
+                    <AccountCard
+                      key={account.id}
+                      account={account}
+                      onPress={() => router.push(`/accounts/${account.id}`)}
+                    />
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* ── 7. Metas de ahorro ─────────────────────────────── */}
+          {dashboardSections.goals && (
+            <View className="gap-2.5">
+              <SectionHeader
+                title="Metas de ahorro"
+                actionLabel="Ver todas"
+                onAction={() => router.navigate("/goals" as any)}
+              />
+
+              {loadingGoals ? (
+                <ActivityIndicator color={colors.primary[500]} />
+              ) : sortedActiveGoals.length === 0 ? (
+                <PressableScale
+                  onPress={() => router.push("/goals/new")}
+                  haptic="light"
+                >
+                  <Card
+                    padding="md"
+                    className="flex-row items-center justify-between gap-3"
+                  >
+                    <View className="flex-row items-center gap-3 flex-1">
+                      <View
+                        className="w-10 h-10 rounded-[13px] bg-primary-600/12 items-center justify-center"
+                        style={{ borderCurve: "continuous" }}
+                      >
+                        <MaterialCommunityIcons
+                          name="piggy-bank-outline"
+                          size={20}
+                          color={colors.primary[600]}
+                        />
+                      </View>
+                      <View className="flex-1">
+                        <Typography variant="h3" className="text-[14px]">
+                          Crea tu primera meta
+                        </Typography>
+                        <Typography variant="caption" muted>
+                          Reserva fondos para objetivos puntuales
+                        </Typography>
+                      </View>
+                    </View>
+                    <MaterialCommunityIcons
+                      name="chevron-right"
+                      size={18}
+                      color={colors.text.muted}
+                    />
+                  </Card>
+                </PressableScale>
+              ) : (
+                <View className="gap-2.5">
+                  {sortedActiveGoals.slice(0, 3).map((goal) => (
+                    <GoalCard
+                      key={goal.id}
+                      goal={goal}
+                      onPress={() => router.push(`/goals/${goal.id}`)}
+                    />
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* ── 8. Próximos vencimientos / Automáticos ─────────── */}
+          {dashboardSections.recurring && (
+            <View className="gap-2.5">
+              <SectionHeader
+                title="Próximos vencimientos"
+                actionLabel="Gestionar"
+                onAction={() => router.push("/recurring")}
+              />
+
+              {loadingRecurring ? (
+                <ActivityIndicator color={colors.primary[500]} />
+              ) : activeRecurring.length === 0 ? (
+                <PressableScale
+                  onPress={() => router.push("/recurring")}
+                  haptic="light"
+                >
+                  <Card
+                    padding="md"
+                    className="flex-row items-center justify-between gap-3"
+                  >
+                    <View className="flex-row items-center gap-3 flex-1">
+                      <View
+                        className="w-10 h-10 rounded-[13px] bg-primary-600/12 items-center justify-center"
+                        style={{ borderCurve: "continuous" }}
+                      >
+                        <MaterialCommunityIcons
+                          name="calendar-sync"
+                          size={20}
+                          color={colors.primary[600]}
+                        />
+                      </View>
+                      <View className="flex-1">
+                        <Typography variant="h3" className="text-[14px]">
+                          Configura gastos e ingresos fijos
+                        </Typography>
+                        <Typography variant="caption" muted>
+                          Automatiza suscripciones, alquileres y sueldos
+                        </Typography>
+                      </View>
+                    </View>
+                    <MaterialCommunityIcons
+                      name="chevron-right"
+                      size={18}
+                      color={colors.text.muted}
+                    />
+                  </Card>
+                </PressableScale>
+              ) : (
+                <Card padding="none" className="overflow-hidden">
+                  {activeRecurring.slice(0, 4).map((item, idx) => {
                     const linkedAcc = accounts.find(
                       (a) => a.id === item.accountId,
                     );
                     const accName =
                       linkedAcc?.name ?? item.accountName ?? "Cuenta";
-                    const accColor =
-                      linkedAcc?.color ??
-                      item.accountColor ??
-                      colors.primary[500];
                     const isIncome = (item.type ?? "expense") === "income";
+                    const accentColor =
+                      item.color ||
+                      (isIncome ? colors.success[500] : colors.primary[500]);
+
                     return (
                       <Pressable
                         key={item.id}
-                        onPress={() =>
+                        onPress={() => {
+                          hapticSelection();
                           router.push({
                             pathname: "/recurring",
                             params: { itemId: item.id },
-                          })
-                        }
+                          });
+                        }}
+                        className={`flex-row items-center gap-3 px-4 py-3 active:bg-surface-700/60 ${
+                          idx < Math.min(activeRecurring.length, 4) - 1
+                            ? "border-b border-surface-600/50"
+                            : ""
+                        }`}
                       >
-                        <Card
-                          variant={isIncome ? "income" : "expense"}
-                          className="flex-row items-center justify-between p-3.5"
+                        <View
+                          className="w-10 h-10 rounded-[12px] items-center justify-center shrink-0"
+                          style={{
+                            backgroundColor: `${accentColor}1C`,
+                            borderCurve: "continuous",
+                          }}
                         >
-                          <View className="flex-row items-center gap-3 flex-1 mr-3">
-                            <View
-                              className="w-10 h-10 rounded-2xl items-center justify-center shrink-0"
-                              style={{ backgroundColor: `${item.color}20` }}
-                            >
-                              <MaterialCommunityIcons
-                                name={
-                                  (item.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
-                                  (isIncome ? "cash-plus" : "calendar-sync")
-                                }
-                                size={20}
-                                color={item.color || colors.primary[500]}
-                              />
-                            </View>
-                            <View className="flex-1 gap-0.5">
-                              <Typography
-                                numberOfLines={1}
-                                className="font-semibold text-sm text-text-primary"
-                              >
-                                {item.name}
-                              </Typography>
-                              <View className="flex-row items-center gap-1.5">
-                                <View
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: accColor }}
-                                />
-                                <Typography
-                                  variant="caption"
-                                  muted
-                                  numberOfLines={1}
-                                  className="flex-1"
-                                >
-                                  {accName}
-                                </Typography>
-                              </View>
-                            </View>
-                          </View>
-
-                          <View className="items-end shrink-0">
-                            <Typography
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              className={`font-bold text-sm ${
-                                isIncome
-                                  ? "text-success-500"
-                                  : "text-danger-500"
-                              }`}
-                            >
-                              {isIncome ? "+" : "-"}
-                              {formatCurrency(item.amount, item.currency)}
-                            </Typography>
-                            <Typography
-                              variant="caption"
-                              muted
-                              className="text-[11px] mt-0.5"
-                            >
-                              Día {item.dueDay} ({item.dueDate})
-                            </Typography>
-                          </View>
-                        </Card>
+                          <MaterialCommunityIcons
+                            name={
+                              (item.icon as IconName) ||
+                              (isIncome ? "cash-plus" : "calendar-sync")
+                            }
+                            size={19}
+                            color={accentColor}
+                          />
+                        </View>
+                        <View className="flex-1 min-w-0">
+                          <Typography
+                            variant="h3"
+                            className="text-[14px]"
+                            numberOfLines={1}
+                          >
+                            {item.name}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            muted
+                            className="text-[11px] mt-0.5"
+                            numberOfLines={1}
+                          >
+                            {accName} · Día {item.dueDay}
+                          </Typography>
+                        </View>
+                        <Typography
+                          variant="numeric"
+                          className={`text-[14px] ${
+                            isIncome ? "text-success-600" : "text-danger-500"
+                          }`}
+                        >
+                          {isIncome ? "+" : "-"}
+                          {formatAmount(item.amount, item.currency)}
+                        </Typography>
                       </Pressable>
                     );
                   })}
-              </>
-            )}
-          </View>
-        )}
+                </Card>
+              )}
+            </View>
+          )}
 
-        {/* ── Pie sutil: Información de la app ───────────────── */}
-        <Pressable
-          onPress={() => setShowInfoModal(true)}
-          className="mt-8 pt-4 border-t border-surface-600/50 flex-row items-center justify-center gap-1.5 active:opacity-70"
-        >
-          <MaterialCommunityIcons
-            name="information-outline"
-            size={14}
-            color={colors.text.muted}
-          />
-          <Typography variant="caption" muted className="text-[11px]">
-            {appName} v{appVersion} • Información del sistema
-          </Typography>
-        </Pressable>
-      </ScrollView>
+          {/* ── Pie minimalista ────────────────────────────────── */}
+          <Pressable
+            onPress={() => setShowInfoModal(true)}
+            className="mt-2 pt-4 border-t border-surface-600/50 flex-row items-center justify-center gap-1.5 active:opacity-70"
+          >
+            <MaterialCommunityIcons
+              name="information-outline"
+              size={14}
+              color={colors.text.muted}
+            />
+            <Typography variant="caption" muted className="text-[11px]">
+              {appName} v{appVersion} · Sistema y respaldos
+            </Typography>
+          </Pressable>
+        </ScrollView>
+      )}
 
       {/* ── Modal: Perfil del Usuario ────────────────────────── */}
       <UserProfileModal
@@ -1163,464 +1665,268 @@ export default function DashboardScreen() {
         totalRecurring={recurringExpenses.length}
       />
 
-      {/* ── Modal: Información de la app y estado de D1 ────── */}
-      <Modal
+      {/* ── Sheet: Sistema, Respaldos y Cuenta ───────────────── */}
+      <SheetModal
         visible={showInfoModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowInfoModal(false)}
+        onClose={() => setShowInfoModal(false)}
+        title={appName}
+        subtitle={`Versión ${appVersion}${otaShortId ? ` · OTA #${otaShortId}` : ""}`}
       >
-        <Pressable
-          onPress={() => setShowInfoModal(false)}
-          className="flex-1 bg-black/50 items-center justify-center px-5"
-        >
-          <Pressable
-            onPress={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-lg"
-          >
-            {/* Cabecera del modal */}
-            <View className="flex-row items-center justify-between mb-4">
-              <View className="flex-row items-center gap-3">
-                <View
-                  className="w-10 h-10 rounded-xl overflow-hidden shrink-0 relative"
-                  style={{
-                    width: 40,
-                    height: 40,
-                    minWidth: 40,
-                    minHeight: 40,
-                    maxWidth: 40,
-                    maxHeight: 40,
-                    borderRadius: 10,
-                    overflow: "hidden",
-                    position: "relative",
-                  }}
-                >
-                  <Image
-                    source={require("../../assets/icon.png")}
-                    className="w-10 h-10 rounded-xl"
-                    style={{
-                      width: 40,
-                      height: 40,
-                      minWidth: 40,
-                      minHeight: 40,
-                      maxWidth: 40,
-                      maxHeight: 40,
-                      position: "relative",
-                    }}
-                    resizeMode="contain"
-                  />
-                </View>
-                <View>
-                  <Typography variant="h3">{appName}</Typography>
-                  <Typography variant="caption" muted className="text-[11px]">
-                    Versión {appVersion}
-                    {otaShortId ? ` • OTA #${otaShortId}` : ""}
-                  </Typography>
-                </View>
-              </View>
-              <Pressable
-                onPress={() => setShowInfoModal(false)}
-                className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center active:bg-surface-600"
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={16}
-                  color={colors.text.secondary}
-                />
-              </Pressable>
-            </View>
+        {loadingStats && !systemStats ? (
+          <View className="py-8 items-center justify-center gap-2">
+            <ActivityIndicator color={colors.primary[600]} />
+            <Typography variant="caption" muted>
+              Consultando estado del servidor...
+            </Typography>
+          </View>
+        ) : (
+          <View className="gap-3 pb-2">
+            <ThemeToggle />
 
-            {loadingStats && !systemStats ? (
-              <View className="py-6 items-center justify-center gap-2">
-                <ActivityIndicator color={colors.primary[600]} />
+            {/* Estado del servidor y D1 */}
+            <Card variant="subtle" padding="sm" className="gap-2.5">
+              <View className="flex-row items-center justify-between">
                 <Typography variant="caption" muted>
-                  Consultando estado del servidor...
+                  Hora del servidor ({systemStats?.serverTimezone ?? "GMT-3"})
+                </Typography>
+                <Typography variant="numeric" className="text-xs">
+                  {liveServerTime ?? systemStats?.serverTimeFormatted ?? "—"}
                 </Typography>
               </View>
-            ) : (
-              <View className="gap-3">
-                {/* Apariencia: modo oscuro por usuario */}
-                <ThemeToggle />
-
-                {/* Tarjeta: Hora actual del servidor (GMT-3 Buenos Aires) */}
-                <View className="flex-row items-center justify-between bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60">
-                  <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                    <MaterialCommunityIcons
-                      name="clock-outline"
-                      size={18}
-                      color={colors.primary[600]}
-                    />
-                    <View className="flex-1">
-                      <Typography
-                        variant="body"
-                        className="text-sm font-medium"
-                      >
-                        Hora del servidor
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        muted
-                        className="text-[11px]"
-                      >
-                        {systemStats?.serverTimezone ?? "GMT-3 (Buenos Aires)"}
-                      </Typography>
-                    </View>
-                  </View>
-                  <Typography
-                    variant="caption"
-                    className="font-bold text-text-primary text-xs"
-                  >
-                    {liveServerTime ?? systemStats?.serverTimeFormatted ?? "—"}
-                  </Typography>
-                </View>
-
-                {/* Tarjeta: Usuarios activos */}
-                <View className="flex-row items-center justify-between bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60">
-                  <View className="flex-row items-center gap-2.5">
-                    <MaterialCommunityIcons
-                      name="account-group-outline"
-                      size={18}
-                      color={colors.primary[600]}
-                    />
-                    <Typography variant="body" className="text-sm font-medium">
-                      Usuarios registrados
-                    </Typography>
-                  </View>
-                  <Typography variant="h3" className="text-primary-600">
-                    {systemStats?.activeUsers ?? 1}
-                  </Typography>
-                </View>
-
-                {/* Tarjeta: Consumo de Base de Datos (Cloudflare D1) */}
-                <View className="bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60 gap-2">
-                  <View className="flex-row items-center justify-between">
-                    <View className="flex-row items-center gap-2">
-                      <MaterialCommunityIcons
-                        name="database-outline"
-                        size={18}
-                        color={colors.primary[600]}
-                      />
-                      <Typography
-                        variant="body"
-                        className="text-sm font-medium"
-                      >
-                        Base de datos (D1)
-                      </Typography>
-                    </View>
-                    <Typography
-                      variant="caption"
-                      className="font-semibold text-text-primary"
-                    >
-                      {formatBytes(systemStats?.dbSizeBytes ?? 0)} /{" "}
-                      {formatBytes(
-                        systemStats?.dbQuotaBytes ?? 5 * 1024 * 1024 * 1024,
-                      )}
-                    </Typography>
-                  </View>
-
-                  {/* Barra de progreso de cuota de 5 GB */}
-                  <View className="h-1.5 w-full bg-surface-600 rounded-full overflow-hidden">
-                    <View
-                      className="h-full bg-success-500 rounded-full"
-                      style={{
-                        width: `${Math.max(
-                          1.5,
-                          Math.min(
-                            100,
-                            ((systemStats?.dbSizeBytes ?? 0) /
-                              (systemStats?.dbQuotaBytes ??
-                                5 * 1024 * 1024 * 1024)) *
-                              100,
-                          ),
-                        )}%`,
-                      }}
-                    />
-                  </View>
-
-                  <View className="flex-row items-center justify-between pt-0.5">
-                    <Typography variant="caption" muted className="text-[11px]">
-                      {systemStats?.totalAccounts ?? accounts.length} cuentas •{" "}
-                      {systemStats?.totalTransactions ?? 0} movs •{" "}
-                      {systemStats?.totalGoals ?? goals.length} metas
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      className="text-[11px] font-semibold text-success-500"
-                    >
-                      {(
-                        ((systemStats?.dbSizeBytes ?? 0) /
-                          (systemStats?.dbQuotaBytes ??
-                            5 * 1024 * 1024 * 1024)) *
-                        100
-                      ).toFixed(4)}
-                      %
-                    </Typography>
-                  </View>
-                </View>
-
-                {/* Copias de seguridad y exportación (CSV / JSON) */}
-                <View className="bg-surface-900 px-3.5 py-3 rounded-2xl border border-surface-600/60 gap-2.5">
-                  <View className="flex-row items-center gap-2">
-                    <MaterialCommunityIcons
-                      name="cloud-sync-outline"
-                      size={18}
-                      color={colors.primary[600]}
-                    />
-                    <Typography variant="body" className="text-sm font-medium">
-                      Respaldo y exportación de datos
-                    </Typography>
-                  </View>
-
-                  <View className="flex-row gap-2">
-                    <Pressable
-                      onPress={handleExportCsv}
-                      disabled={backupLoading !== null}
-                      className="flex-1 flex-row items-center justify-center gap-1.5 bg-surface-800 border border-surface-600/80 py-2 px-2.5 rounded-xl active:bg-surface-700"
-                    >
-                      <MaterialCommunityIcons
-                        name="file-delimited-outline"
-                        size={15}
-                        color={colors.success[500]}
-                      />
-                      <Typography className="text-xs font-semibold text-text-primary">
-                        {backupLoading === "csv"
-                          ? "Exportando..."
-                          : "CSV (Excel)"}
-                      </Typography>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={handleExportJson}
-                      disabled={backupLoading !== null}
-                      className="flex-1 flex-row items-center justify-center gap-1.5 bg-surface-800 border border-surface-600/80 py-2 px-2.5 rounded-xl active:bg-surface-700"
-                    >
-                      <MaterialCommunityIcons
-                        name="code-json"
-                        size={15}
-                        color={colors.primary[500]}
-                      />
-                      <Typography className="text-xs font-semibold text-text-primary">
-                        {backupLoading === "json"
-                          ? "Generando..."
-                          : "Backup JSON"}
-                      </Typography>
-                    </Pressable>
-                  </View>
-
-                  <Pressable
-                    onPress={handleImportJson}
-                    disabled={backupLoading !== null}
-                    className="flex-row items-center justify-center gap-1.5 bg-primary-600/15 py-2 px-3 rounded-xl active:opacity-80"
-                  >
-                    <MaterialCommunityIcons
-                      name="database-import-outline"
-                      size={15}
-                      color={colors.primary[600]}
-                    />
-                    <Typography className="text-xs font-bold text-primary-600">
-                      {backupLoading === "restore"
-                        ? "Restaurando copia de seguridad..."
-                        : "Importar / Restaurar copia JSON"}
-                    </Typography>
-                  </Pressable>
-
-                  {backupFeedback && (
-                    <Typography
-                      variant="caption"
-                      className="text-center text-[11px] text-primary-600 font-medium"
-                    >
-                      {backupFeedback}
-                    </Typography>
-                  )}
-                </View>
-
-                {/* Botón de actualización OTA manual */}
-                <Pressable
-                  onPress={handleCheckUpdate}
-                  disabled={checkingUpdate}
-                  className="flex-row items-center justify-center gap-2 bg-surface-700 active:bg-surface-600 px-3.5 py-2.5 rounded-2xl border border-surface-600/60"
-                >
-                  {checkingUpdate ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={colors.primary[600]}
-                    />
-                  ) : (
-                    <MaterialCommunityIcons
-                      name="cloud-download-outline"
-                      size={16}
-                      color={colors.primary[600]}
-                    />
-                  )}
-                  <Typography
-                    variant="caption"
-                    className="font-semibold text-text-primary"
-                  >
-                    {checkingUpdate ? "Verificando..." : "Buscar actualización"}
-                  </Typography>
-                </Pressable>
-
-                {updateMessage && (
-                  <Typography
-                    variant="caption"
-                    muted
-                    className="text-center text-[11px]"
-                  >
-                    {updateMessage}
-                  </Typography>
-                )}
-              </View>
-            )}
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* ── Modal: Configurar Presupuesto por Categoría ──────── */}
-      <Modal
-        visible={showBudgetModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowBudgetModal(false)}
-      >
-        <Pressable
-          onPress={() => setShowBudgetModal(false)}
-          className="flex-1 bg-black/50 items-center justify-center px-5"
-        >
-          <Pressable
-            onPress={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-lg gap-4"
-          >
-            <View className="flex-row items-center justify-between">
-              <View>
-                <Typography variant="h3">Presupuesto mensual</Typography>
-                <Typography variant="caption" muted className="text-xs">
-                  Establece un límite de gasto para este mes
+              <View className="flex-row items-center justify-between">
+                <Typography variant="caption" muted>
+                  Usuarios registrados
+                </Typography>
+                <Typography variant="numeric" className="text-xs text-primary-600">
+                  {systemStats?.activeUsers ?? 1}
                 </Typography>
               </View>
-              <Pressable
-                onPress={() => setShowBudgetModal(false)}
-                className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center active:bg-surface-600"
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={16}
-                  color={colors.text.secondary}
+              <View className="gap-1.5 pt-1 border-t border-surface-600/50">
+                <View className="flex-row items-center justify-between">
+                  <Typography variant="caption" muted>
+                    Base de datos (D1)
+                  </Typography>
+                  <Typography variant="numeric" className="text-xs">
+                    {formatBytes(systemStats?.dbSizeBytes ?? 0)} /{" "}
+                    {formatBytes(
+                      systemStats?.dbQuotaBytes ?? 5 * 1024 * 1024 * 1024,
+                    )}
+                  </Typography>
+                </View>
+                <AnimatedProgressBar
+                  progress={Math.max(
+                    2,
+                    ((systemStats?.dbSizeBytes ?? 0) /
+                      (systemStats?.dbQuotaBytes ?? 5 * 1024 * 1024 * 1024)) *
+                      100,
+                  )}
+                  color={colors.success[500]}
+                  height={5}
                 />
-              </Pressable>
-            </View>
+                <Typography variant="caption" muted className="text-[11px]">
+                  {systemStats?.totalAccounts ?? accounts.length} cuentas ·{" "}
+                  {systemStats?.totalTransactions ?? 0} movs ·{" "}
+                  {systemStats?.totalGoals ?? goals.length} metas
+                </Typography>
+              </View>
+            </Card>
 
-            {/* Categorías */}
-            <View className="gap-1.5">
-              <Typography variant="label" className="text-xs">
-                Selecciona categoría
+            {/* Respaldo y exportación */}
+            <Card variant="subtle" padding="sm" className="gap-2.5">
+              <Typography variant="label" muted>
+                Respaldo y exportación
               </Typography>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerClassName="gap-2 py-1"
-              >
-                {expenseCategories.map((cat) => {
-                  const isSel = budgetCatId === cat.id;
-                  return (
-                    <Pressable
-                      key={cat.id}
-                      onPress={() => {
-                        setBudgetCatId(cat.id);
-                        const existing = budgets.find(
-                          (b) => b.categoryId === cat.id,
-                        );
-                        if (existing) {
-                          setBudgetAmountStr(
-                            numberToMoneyInput(existing.amount),
-                          );
-                        }
-                      }}
-                      className={`flex-row items-center px-3 py-2 rounded-2xl gap-2 border ${
-                        isSel
-                          ? "bg-primary-600 border-primary-600"
-                          : "bg-surface-700/60 border-transparent active:bg-surface-600"
-                      }`}
-                    >
-                      <MaterialCommunityIcons
-                        name={
-                          (cat.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
-                          "tag"
-                        }
-                        size={14}
-                        color={isSel ? colors.white : cat.color}
-                      />
-                      <Typography
-                        className={`text-xs ${
-                          isSel
-                            ? "font-semibold text-white"
-                            : "text-text-primary"
-                        }`}
-                      >
-                        {cat.name}
-                      </Typography>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-
-            {/* Importe Límite */}
-            <View className="gap-1.5">
-              <Typography variant="label" className="text-xs">
-                Monto límite mensual ({displayCurrencies[0] || "ARS"})
-              </Typography>
-              <TextInput
-                value={budgetAmountStr}
-                onChangeText={(txt) =>
-                  setBudgetAmountStr(formatMoneyInput(txt))
-                }
-                placeholder="0,00"
-                placeholderTextColor={colors.text.muted}
-                keyboardType="decimal-pad"
-                className="bg-surface-700/60 p-3 rounded-2xl text-text-primary text-xl font-bold"
-                style={{ fontFamily: "Inter_700Bold" }}
-              />
-            </View>
-
-            {/* Botones de acción */}
-            <View className="gap-2 pt-2">
+              <View className="flex-row gap-2">
+                <Button
+                  title={backupLoading === "csv" ? "Exportando..." : "CSV Excel"}
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
+                  disabled={backupLoading !== null}
+                  onPress={handleExportCsv}
+                />
+                <Button
+                  title={backupLoading === "json" ? "Generando..." : "Backup JSON"}
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
+                  disabled={backupLoading !== null}
+                  onPress={handleExportJson}
+                />
+              </View>
               <Button
                 title={
-                  budgets.some((b) => b.categoryId === budgetCatId)
-                    ? "Actualizar presupuesto"
-                    : "Guardar presupuesto"
+                  backupLoading === "restore"
+                    ? "Restaurando..."
+                    : "Importar copia JSON"
                 }
-                onPress={handleSaveBudget}
-                loading={setBudgetMutation.isPending}
-                disabled={
-                  !budgetCatId ||
-                  !budgetAmountStr ||
-                  isNaN(parseMoneyInput(budgetAmountStr)) ||
-                  parseMoneyInput(budgetAmountStr) <= 0
-                }
+                variant="soft"
+                size="sm"
+                disabled={backupLoading !== null}
+                onPress={handleImportJson}
               />
+              {backupFeedback && (
+                <Typography
+                  variant="caption"
+                  className="text-center text-[11px] text-primary-600 font-medium"
+                >
+                  {backupFeedback}
+                </Typography>
+              )}
+            </Card>
 
-              {Boolean(budgets.find((b) => b.categoryId === budgetCatId)) && (
+            {/* OTA y Cerrar sesión */}
+            <View className="flex-row gap-2 pt-1">
+              <Button
+                title={checkingUpdate ? "Verificando..." : "Buscar actualización"}
+                variant="secondary"
+                size="sm"
+                className="flex-1"
+                loading={checkingUpdate}
+                onPress={handleCheckUpdate}
+              />
+              {auth.currentUser && (
                 <Button
-                  title="Eliminar presupuesto"
+                  title="Salir"
                   variant="danger"
+                  size="sm"
                   onPress={() => {
-                    const existing = budgets.find(
-                      (b) => b.categoryId === budgetCatId,
-                    );
-                    if (existing) {
-                      deleteBudgetMutation.mutate(existing.id, {
-                        onSuccess: () => setShowBudgetModal(false),
-                      });
-                    }
+                    setShowInfoModal(false);
+                    signOut(auth);
                   }}
-                  loading={deleteBudgetMutation.isPending}
                 />
               )}
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+            {updateMessage && (
+              <Typography
+                variant="caption"
+                muted
+                className="text-center text-[11px]"
+              >
+                {updateMessage}
+              </Typography>
+            )}
+          </View>
+        )}
+      </SheetModal>
+
+      {/* ── Sheet: Configurar Presupuesto por Categoría ──────── */}
+      <SheetModal
+        visible={showBudgetModal}
+        onClose={() => setShowBudgetModal(false)}
+        title="Presupuesto mensual"
+        subtitle={`Establece un límite en ${primaryCurrency}`}
+      >
+        <View className="gap-4 pb-2">
+          <View className="gap-1.5">
+            <Typography variant="label" muted>
+              Categoría
+            </Typography>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerClassName="gap-2 py-1"
+            >
+              {expenseCategories.map((cat) => {
+                const isSel = budgetCatId === cat.id;
+                return (
+                  <Pressable
+                    key={cat.id}
+                    onPress={() => {
+                      hapticSelection();
+                      setBudgetCatId(cat.id);
+                      const existing = budgets.find(
+                        (b) => b.categoryId === cat.id,
+                      );
+                      if (existing) {
+                        setBudgetAmountStr(numberToMoneyInput(existing.amount));
+                      }
+                    }}
+                    className={`flex-row items-center px-3 py-2 rounded-[12px] gap-2 border ${
+                      isSel
+                        ? "bg-primary-600 border-primary-600"
+                        : "bg-surface-700/70 border-surface-600/50"
+                    }`}
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <MaterialCommunityIcons
+                      name={(cat.icon as IconName) || "tag"}
+                      size={14}
+                      color={isSel ? colors.white : cat.color}
+                    />
+                    <Typography
+                      className={`text-xs ${
+                        isSel
+                          ? "font-semibold text-white"
+                          : "text-text-primary font-medium"
+                      }`}
+                    >
+                      {cat.name}
+                    </Typography>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+
+          <View className="gap-1.5">
+            <Typography variant="label" muted>
+              Monto límite ({primaryCurrency})
+            </Typography>
+            <TextInput
+              value={budgetAmountStr}
+              onChangeText={(txt) => setBudgetAmountStr(formatMoneyInput(txt))}
+              placeholder="0,00"
+              placeholderTextColor={colors.text.muted}
+              keyboardType="decimal-pad"
+              className="bg-surface-700/80 border border-surface-600/60 px-4 py-3.5 rounded-[14px] text-text-primary text-2xl font-bold"
+              style={{ fontFamily: "Inter_700Bold" }}
+            />
+          </View>
+
+          <View className="gap-2 pt-1">
+            <Button
+              title={
+                budgets.some((b) => b.categoryId === budgetCatId)
+                  ? "Actualizar presupuesto"
+                  : "Guardar presupuesto"
+              }
+              onPress={handleSaveBudget}
+              loading={setBudgetMutation.isPending}
+              disabled={
+                !budgetCatId ||
+                !budgetAmountStr ||
+                isNaN(parseMoneyInput(budgetAmountStr)) ||
+                parseMoneyInput(budgetAmountStr) <= 0
+              }
+            />
+
+            {Boolean(budgets.find((b) => b.categoryId === budgetCatId)) && (
+              <Button
+                title="Eliminar presupuesto"
+                variant="danger"
+                onPress={() => {
+                  const existing = budgets.find(
+                    (b) => b.categoryId === budgetCatId,
+                  );
+                  if (existing) {
+                    deleteBudgetMutation.mutate(existing.id, {
+                      onSuccess: () => {
+                        setShowBudgetModal(false);
+                        showToast({
+                          type: "info",
+                          title: "Presupuesto eliminado",
+                        });
+                      },
+                    });
+                  }
+                }}
+                loading={deleteBudgetMutation.isPending}
+              />
+            )}
+          </View>
+        </View>
+      </SheetModal>
     </SafeAreaView>
   );
 }

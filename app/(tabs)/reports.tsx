@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -19,7 +18,14 @@ import Svg, {
 } from "react-native-svg";
 import { router } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Button, Card, PieChart, Typography } from "@/components/ui";
+import {
+  Button,
+  Card,
+  ListSkeleton,
+  PieChart,
+  SegmentedControl,
+  Typography,
+} from "@/components/ui";
 import type { PieChartDataItem } from "@/components/ui/PieChart";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useAnnualReport, useGoals, useMonthlyReport } from "@/hooks/useGoals";
@@ -472,75 +478,31 @@ export default function ReportsScreen() {
         </View>
 
         {/* ── Segmented Control: Mensual vs Consolidado vs Proyección ── */}
-        <View className="flex-row bg-surface-700/80 p-1 rounded-2xl mb-4 border border-surface-600/40">
-          <Pressable
-            onPress={() => setReportView("monthly")}
-            className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1 ${
-              isMonthly ? "bg-surface-800 shadow-sm" : ""
-            }`}
-          >
-            <MaterialCommunityIcons
-              name="calendar-month-outline"
-              size={14}
-              color={isMonthly ? colors.primary[500] : colors.text.muted}
-            />
-            <Typography
-              className={`text-xs font-semibold ${
-                isMonthly ? "text-text-primary" : "text-text-muted"
-              }`}
-            >
-              Mensual
-            </Typography>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setReportView("consolidated")}
-            className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1 ${
-              isConsolidated ? "bg-surface-800 shadow-sm" : ""
-            }`}
-          >
-            <MaterialCommunityIcons
-              name="chart-box-outline"
-              size={14}
-              color={isConsolidated ? colors.primary[500] : colors.text.muted}
-            />
-            <Typography
-              className={`text-xs font-semibold ${
-                isConsolidated ? "text-text-primary" : "text-text-muted"
-              }`}
-            >
-              Consolidado
-            </Typography>
-          </Pressable>
-
-          <Pressable
-            onPress={() => setReportView("projection")}
-            className={`flex-1 py-2 rounded-xl items-center justify-center flex-row gap-1 ${
-              isProjection ? "bg-surface-800 shadow-sm" : ""
-            }`}
-          >
-            <MaterialCommunityIcons
-              name="trending-up"
-              size={15}
-              color={isProjection ? colors.primary[500] : colors.text.muted}
-            />
-            <Typography
-              className={`text-xs font-semibold ${
-                isProjection ? "text-text-primary" : "text-text-muted"
-              }`}
-            >
-              Proyección
-            </Typography>
-          </Pressable>
-        </View>
+        <SegmentedControl
+          className="mb-4"
+          value={reportView}
+          onChange={setReportView}
+          options={[
+            {
+              value: "monthly",
+              label: "Mensual",
+              icon: "calendar-month-outline",
+            },
+            {
+              value: "consolidated",
+              label: "Consolidado",
+              icon: "chart-box-outline",
+            },
+            {
+              value: "projection",
+              label: "Proyección",
+              icon: "trending-up",
+            },
+          ]}
+        />
 
         {isLoading ? (
-          <View className="py-20 items-center justify-center">
-            <ActivityIndicator size="large" color={colors.primary[500]} />
-            <Typography variant="caption" muted className="mt-3">
-              Cargando estadísticas...
-            </Typography>
-          </View>
+          <ListSkeleton count={4} />
         ) : isProjection ? (
           <View className="gap-4">
             {/* ── Selector de Escenario de Proyección ─────────────────── */}

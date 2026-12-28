@@ -9,7 +9,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Button, Card, Typography } from "@/components/ui";
+import {
+  Button,
+  Card,
+  SegmentedControl,
+  Typography,
+} from "@/components/ui";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useInstallments } from "@/hooks/useInstallments";
@@ -508,51 +513,26 @@ export default function CalendarScreen() {
       >
         {/* ── Encabezado: Título y Navegación de Mes/Año ─────────────── */}
         <View className="gap-3">
-          <View className="flex-row items-center justify-between">
+          <View className="flex-row items-center justify-between gap-3">
             <Typography variant="h1">Calendario</Typography>
-            <View className="flex-row items-center gap-1 bg-surface-800 p-1 rounded-2xl border border-surface-600/70">
-              <Pressable
-                onPress={() => setViewMode("agenda")}
-                className={`px-3 py-1.5 rounded-xl flex-row items-center gap-1 ${
-                  viewMode === "agenda" ? "bg-primary-600" : ""
-                }`}
-              >
-                <MaterialCommunityIcons
-                  name="view-agenda-outline"
-                  size={15}
-                  color={
-                    viewMode === "agenda" ? colors.white : colors.text.secondary
-                  }
-                />
-                <Typography
-                  className={`text-xs font-semibold ${
-                    viewMode === "agenda" ? "text-white" : "text-text-secondary"
-                  }`}
-                >
-                  Agenda
-                </Typography>
-              </Pressable>
-              <Pressable
-                onPress={() => setViewMode("grid")}
-                className={`px-3 py-1.5 rounded-xl flex-row items-center gap-1 ${
-                  viewMode === "grid" ? "bg-primary-600" : ""
-                }`}
-              >
-                <MaterialCommunityIcons
-                  name="calendar-month-outline"
-                  size={15}
-                  color={
-                    viewMode === "grid" ? colors.white : colors.text.secondary
-                  }
-                />
-                <Typography
-                  className={`text-xs font-semibold ${
-                    viewMode === "grid" ? "text-white" : "text-text-secondary"
-                  }`}
-                >
-                  Mes
-                </Typography>
-              </Pressable>
+            <View className="w-44">
+              <SegmentedControl
+                size="sm"
+                value={viewMode}
+                onChange={setViewMode}
+                options={[
+                  {
+                    value: "agenda",
+                    label: "Agenda",
+                    icon: "view-agenda-outline",
+                  },
+                  {
+                    value: "grid",
+                    label: "Mes",
+                    icon: "calendar-month-outline",
+                  },
+                ]}
+              />
             </View>
           </View>
 
@@ -643,69 +623,55 @@ export default function CalendarScreen() {
 
         {/* ── Resumen Consolidado del Mes ──────────────────────── */}
         <View className="gap-2.5">
-          {/* Ingresos previstos */}
-          <Card className="flex-row items-center justify-between p-3.5 bg-success-500/10 border-success-500/20">
-            <View className="flex-row items-center gap-3 flex-1 mr-3">
-              <View className="w-10 h-10 rounded-xl bg-success-500/15 items-center justify-center shrink-0">
+          <View className="flex-row gap-2.5">
+            <Card padding="sm" className="flex-1 gap-1">
+              <View className="flex-row items-center gap-1.5">
                 <MaterialCommunityIcons
                   name="cash-plus"
-                  size={20}
-                  color="#17b26a"
+                  size={16}
+                  color={colors.success[500]}
                 />
-              </View>
-              <View className="flex-1">
-                <Typography className="text-sm font-semibold text-success-500">
+                <Typography variant="caption" muted className="text-[11px]">
                   Ingresos previstos
                 </Typography>
-                <Typography
-                  variant="caption"
-                  muted
-                  className="text-[11px] mt-0.5"
-                >
-                  Fijos y recurrentes del mes
-                </Typography>
               </View>
-            </View>
-            <Typography
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              className="text-lg font-bold text-success-500 text-right shrink-0"
-            >
-              +{fmt(totals.income)}
-            </Typography>
-          </Card>
+              <Typography
+                variant="numeric"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                className="text-[16px] text-success-600 mt-0.5"
+              >
+                +{fmt(totals.income)}
+              </Typography>
+              <Typography variant="caption" muted className="text-[10px]">
+                Fijos y recurrentes
+              </Typography>
+            </Card>
 
-          {/* Gastos y tarjetas */}
-          <Card className="flex-row items-center justify-between p-3.5 bg-danger-500/10 border-danger-500/20">
-            <View className="flex-row items-center gap-3 flex-1 mr-3">
-              <View className="w-10 h-10 rounded-xl bg-danger-500/15 items-center justify-center shrink-0">
+            <Card padding="sm" className="flex-1 gap-1">
+              <View className="flex-row items-center gap-1.5">
                 <MaterialCommunityIcons
                   name="calendar-sync"
-                  size={20}
-                  color="#f04438"
+                  size={16}
+                  color={colors.danger[500]}
                 />
-              </View>
-              <View className="flex-1">
-                <Typography className="text-sm font-semibold text-danger-500">
-                  Gastos y tarjetas ({selectedCurrency})
-                </Typography>
-                <Typography
-                  variant="caption"
-                  muted
-                  className="text-[11px] mt-0.5"
-                >
-                  Recurrentes, cuotas y resúmenes
+                <Typography variant="caption" muted className="text-[11px]">
+                  Gastos y tarjetas
                 </Typography>
               </View>
-            </View>
-            <Typography
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              className="text-lg font-bold text-danger-500 text-right shrink-0"
-            >
-              -{fmt(totals.expense)}
-            </Typography>
-          </Card>
+              <Typography
+                variant="numeric"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                className="text-[16px] text-danger-500 mt-0.5"
+              >
+                -{fmt(totals.expense)}
+              </Typography>
+              <Typography variant="caption" muted className="text-[10px]">
+                Cuotas y resúmenes
+              </Typography>
+            </Card>
+          </View>
 
           {/* Selector de moneda + Proyección de Liquidez y Riesgo de Saldo Negativo */}
           <View className="flex-row items-center justify-between">

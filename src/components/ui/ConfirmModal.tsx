@@ -1,11 +1,8 @@
 import React from "react";
-import {
-  Modal,
-  Pressable,
-  View,
-} from "react-native";
+import { Modal, Pressable, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { getElevation } from "@/theme/tokens";
 import { Typography } from "./Typography";
 import { Button } from "./Button";
 
@@ -36,9 +33,8 @@ export function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
 
-  // Color e ícono por defecto según la variante
   const isDanger = confirmVariant === "danger";
   const isWarning = confirmVariant === "warning";
 
@@ -51,15 +47,15 @@ export function ConfirmModal({
   const resolvedIcon = icon || defaultIcon;
 
   const defaultIconBg = isDanger
-    ? "bg-danger-500/15"
+    ? "bg-danger-500/12"
     : isWarning
-      ? "bg-warning-500/15"
-      : "bg-primary-600/15";
+      ? "bg-warning-500/12"
+      : "bg-primary-600/12";
 
   const defaultIconColor = isDanger
-    ? colors.danger?.[500] || "#f04438"
+    ? colors.danger[500]
     : isWarning
-      ? colors.warning?.[500] || "#f79009"
+      ? colors.warning[500]
       : colors.primary[600];
 
   const resolvedColor = iconColor || defaultIconColor;
@@ -74,40 +70,39 @@ export function ConfirmModal({
     >
       <Pressable
         onPress={onCancel}
-        className="flex-1 bg-black/60 items-center justify-center p-4"
+        className="flex-1 bg-black/55 items-center justify-center p-5"
       >
         <Pressable
           onPress={(e) => e.stopPropagation()}
-          className="w-full max-w-sm bg-surface-800 rounded-3xl p-6 border border-surface-600/70 shadow-2xl gap-4"
+          className="w-full max-w-sm bg-surface-800 rounded-[24px] p-6 border border-surface-600/80 gap-4"
+          style={[{ borderCurve: "continuous" }, getElevation("modal", isDark)]}
         >
-          {/* Ícono superior */}
           <View className="items-center">
             <View
-              className={`w-14 h-14 rounded-2xl items-center justify-center ${defaultIconBg}`}
+              className={`w-13 h-13 rounded-[16px] items-center justify-center ${defaultIconBg}`}
+              style={{ width: 52, height: 52, borderCurve: "continuous" }}
             >
               <MaterialCommunityIcons
                 name={resolvedIcon}
-                size={30}
+                size={26}
                 color={resolvedColor}
               />
             </View>
           </View>
 
-          {/* Título y Mensaje */}
-          <View className="gap-2 items-center">
-            <Typography variant="h3" className="text-center">
+          <View className="gap-1.5 items-center">
+            <Typography variant="h2" className="text-center text-[17px]">
               {title}
             </Typography>
             <Typography
               variant="body"
-              className="text-center text-sm text-text-secondary leading-relaxed"
+              className="text-center text-[13px] text-text-secondary leading-5"
             >
               {message}
             </Typography>
           </View>
 
-          {/* Botones de acción */}
-          <View className="flex-row gap-3 pt-2">
+          <View className="flex-row gap-2.5 pt-2">
             <Button
               title={cancelText}
               variant="secondary"
@@ -128,4 +123,3 @@ export function ConfirmModal({
     </Modal>
   );
 }
-

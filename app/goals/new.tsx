@@ -19,6 +19,7 @@ import {
   Typography,
 } from "@/components/ui";
 import { useCreateGoal } from "@/hooks/useGoals";
+import { showToast } from "@/store/toast.store";
 import type { Currency } from "@/types";
 import { accountColors } from "@/theme/palettes";
 import { useAppTheme } from "@/theme/useAppTheme";
@@ -115,7 +116,13 @@ export default function NewGoalScreen() {
         status: finalInitial >= parsedTarget ? "completed" : "active",
       },
       {
-        onSuccess: () => router.back(),
+        onSuccess: () => {
+          showToast({ type: "success", title: "Meta de ahorro creada" });
+          router.back();
+        },
+        onError: () => {
+          showToast({ type: "error", title: "No se pudo crear la meta" });
+        },
       },
     );
   };

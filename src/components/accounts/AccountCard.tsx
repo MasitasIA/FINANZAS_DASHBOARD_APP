@@ -1,8 +1,15 @@
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Card, Typography } from "@/components/ui";
+import {
+  AnimatedProgressBar,
+  Badge,
+  Card,
+  PressableScale,
+  Typography,
+} from "@/components/ui";
 import { useInstallments } from "@/hooks/useInstallments";
 import { useThemeStore } from "@/store/theme.store";
+import { useAppTheme } from "@/theme/useAppTheme";
 import type { Account, IconName } from "@/types";
 import { formatCurrency } from "@/utils/formatters";
 import { calculateCreditCardMetrics } from "@/utils/money";
@@ -21,11 +28,13 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 export function AccountCard({ account, onPress }: AccountCardProps) {
+  const { colors } = useAppTheme();
   const privacyMode = useThemeStore((s) => s.privacyMode);
   const fmt = (val: number) =>
     privacyMode
       ? `${account.currency} ••••••`
       : formatCurrency(val, account.currency);
+
   const isCredit = account.type === "credit";
   const { data: installmentsData } = useInstallments(undefined, {
     enabled: isCredit,
@@ -65,69 +74,88 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
     effectiveFutureInstallments,
   );
 
+  const usageColor =
+    usagePercent > 85
+      ? colors.danger[500]
+      : usagePercent > 55
+        ? colors.warning[500]
+        : account.color || colors.primary[500];
+
   return (
-    <Pressable onPress={onPress} className="active:scale-[0.98]">
-      <Card className="gap-3">
-        <View className="flex-row items-center gap-4">
-          {/* Avatar */}
+    <PressableScale onPress={onPress} haptic="light" scaleTo={0.98}>
+      <Card
+        padding="md"
+        className="gap-3 overflow-hidden"
+        style={{
+          borderLeftWidth: isCredit ? 3.5 : 1,
+          borderLeftColor: isCredit ? account.color : undefined,
+        }}
+      >
+        <View className="flex-row items-center gap-3.5">
+          {/* Icono de entidad / cuenta */}
           <View
-            className="w-12 h-12 rounded-2xl items-center justify-center"
-            style={{ backgroundColor: account.color + "22" }}
+            className="w-11 h-11 rounded-[14px] items-center justify-center shrink-0"
+            style={{
+              backgroundColor: `${account.color}1C`,
+              borderCurve: "continuous",
+            }}
           >
             <MaterialCommunityIcons
               name={(account.icon as IconName) || "bank"}
-              size={24}
+              size={22}
               color={account.color}
             />
           </View>
 
-          {/* Info */}
+          {/* Nombre, tipo y moneda */}
           <View className="flex-1 min-w-0">
-            <View className="flex-row items-center gap-2">
+            <View className="flex-row items-center gap-1.5">
               <Typography variant="h3" className="shrink" numberOfLines={1}>
                 {account.name}
               </Typography>
               {account.isShared && (
-                <View className="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-primary-500/15 shrink-0">
-                  <MaterialCommunityIcons
-                    name="account-multiple"
-                    size={12}
-                    color="#e23d28"
-                  />
-                  <Typography
-                    variant="caption"
-                    className="text-[10px] font-bold text-primary-500"
-                  >
-                    Compartida
-                    {account.members && account.members.length > 1
-                      ? ` (${account.members.length})`
-                      : ""}
-                  </Typography>
-                </View>
+                <Badge
+                  size="xs"
+                  variant="primary"
+                  icon="account-multiple"
+                  label={
+                    account.members && account.members.length > 1
+                      ? `${account.members.length}`
+                      : "Compartida"
+                  }
+                />
               )}
             </View>
-            <Typography variant="caption" className="mt-0.5" muted numberOfLines={1}>
-              {TYPE_LABELS[account.type] ?? account.type}
-            </Typography>
+            <View className="flex-row items-center gap-1.5 mt-0.5">
+              <Typography variant="caption" muted numberOfLines={1}>
+                {TYPE_LABELS[account.type] ?? account.type}
+              </Typography>
+              <Typography variant="caption" muted>
+                ·
+              </Typography>
+              <Typography variant="caption" muted className="font-semibold">
+                {account.currency}
+              </Typography>
+            </View>
           </View>
 
-          {/* Balance / Consumo */}
-          <View className="items-end shrink-0 max-w-[55%]">
+          {/* Saldo destacado */}
+          <View className="items-end shrink-0 max-w-[46%]">
             <Typography
-              variant="h3"
+              variant="numeric"
               numberOfLines={1}
               adjustsFontSizeToFit
-              className={
+              className={`text-[16px] ${
                 isCredit
                   ? creditBalance > 0
-                    ? "text-success-500"
+                    ? "text-success-600"
                     : currentDebt > 0
-                      ? "text-warning-500"
+                      ? "text-warning-600"
                       : "text-text-primary"
                   : account.balance >= 0
-                    ? "text-success-500"
+                    ? "text-text-primary"
                     : "text-danger-500"
-              }
+              }`}
             >
               {isCredit
                 ? creditBalance > 0
@@ -135,91 +163,86 @@ export function AccountCard({ account, onPress }: AccountCardProps) {
                   : fmt(currentDebt)
                 : fmt(account.balance)}
             </Typography>
-            <Typography variant="caption" muted>
+            <Typography variant="caption" muted className="text-[11px] mt-0.5">
               {isCredit
                 ? creditBalance > 0
                   ? "Saldo a favor"
                   : "Consumo actual"
-                : account.currency}
+                : "Disponible"}
             </Typography>
           </View>
         </View>
 
         {/* Detalles específicos de Tarjeta de Crédito */}
         {isCredit && (
-          <View className="pt-2 border-t border-surface-700/60 gap-2">
+          <View className="pt-3 border-t border-surface-600/60 gap-2.5">
             {limit > 0 && (
-              <>
-                <View className="flex-row flex-wrap justify-between items-center gap-x-2 gap-y-1">
+              <View className="gap-1.5">
+                <View className="flex-row items-center justify-between gap-2">
                   <Typography variant="caption" muted>
-                    Disponible real:{" "}
-                    <Typography variant="caption" className="font-semibold text-text-primary">
+                    Disponible{" "}
+                    <Typography
+                      variant="numeric"
+                      className="text-[12px] text-text-primary"
+                    >
                       {fmt(availableLimit)}
                     </Typography>
                   </Typography>
-                  <Typography variant="caption" muted>
-                    Límite: {fmt(limit)}
+                  <Typography variant="caption" muted className="text-[11px]">
+                    {usagePercent}% de {fmt(limit)}
                   </Typography>
                 </View>
 
-                {/* Progress bar de uso (incluye cuotas futuras - saldo a favor) */}
-                <View className="h-2 bg-surface-700 rounded-full overflow-hidden">
-                  <View
-                    className={`h-full rounded-full ${
-                      usagePercent > 85
-                        ? "bg-danger-500"
-                        : usagePercent > 50
-                        ? "bg-warning-500"
-                        : "bg-primary-500"
-                    }`}
-                    style={{ width: `${usagePercent}%` }}
-                  />
-                </View>
-              </>
+                <AnimatedProgressBar
+                  progress={usagePercent}
+                  color={usageColor}
+                  height={6}
+                />
+              </View>
             )}
 
-            {futureInstallmentsDebt > 0 && (
-              <View className="flex-row items-center justify-between bg-surface-700/50 px-2.5 py-1.5 rounded-xl">
-                <View className="flex-row items-center gap-1.5">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              {futureInstallmentsDebt > 0 ? (
+                <View className="flex-row items-center gap-1.5 bg-surface-700/75 px-2.5 py-1 rounded-[10px]">
                   <MaterialCommunityIcons
                     name="credit-card-clock-outline"
                     size={13}
-                    color="#f79009"
+                    color={colors.warning[500]}
                   />
                   <Typography variant="caption" muted className="text-[11px]">
-                    Cuotas futuras:{" "}
-                    <Typography variant="caption" className="text-[11px] font-semibold text-text-primary">
+                    Cuotas:{" "}
+                    <Typography
+                      variant="numeric"
+                      className="text-[11px] text-text-primary"
+                    >
                       {fmt(futureInstallmentsDebt)}
                     </Typography>
                   </Typography>
                 </View>
-                {limit > 0 && (
-                  <Typography variant="caption" muted className="text-[11px] font-medium">
-                    {usagePercent}% usado
-                  </Typography>
-                )}
-              </View>
-            )}
+              ) : (
+                <View />
+              )}
 
-            {(account.closingDay || account.dueDay) && (
-              <View className="flex-row items-center justify-between mt-0.5">
-                {account.closingDay ? (
-                  <Typography variant="caption" muted>
-                    Cierre: día {account.closingDay}
-                  </Typography>
-                ) : (
-                  <View />
-                )}
-                {account.dueDay && (
-                  <Typography variant="caption" className="text-warning-400 font-medium">
-                    Vence: día {account.dueDay}
-                  </Typography>
-                )}
-              </View>
-            )}
+              {(account.closingDay || account.dueDay) && (
+                <View className="flex-row items-center gap-2.5">
+                  {account.closingDay ? (
+                    <Typography variant="caption" muted className="text-[11px]">
+                      Cierre {account.closingDay}
+                    </Typography>
+                  ) : null}
+                  {account.dueDay ? (
+                    <Badge
+                      size="xs"
+                      variant="warning"
+                      label={`Vence día ${account.dueDay}`}
+                    />
+                  ) : null}
+                </View>
+              )}
+            </View>
           </View>
         )}
       </Card>
-    </Pressable>
+    </PressableScale>
   );
 }

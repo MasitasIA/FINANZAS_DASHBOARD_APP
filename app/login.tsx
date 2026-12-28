@@ -18,8 +18,16 @@ import {
   signInWithPopup,
 } from "firebase/auth";
 import { auth, googleProvider } from "@/lib/firebase";
-import { Button, Card, Typography } from "@/components/ui";
+import { hapticLight, hapticSelection } from "@/lib/haptics";
+import {
+  Button,
+  Card,
+  PressableScale,
+  SegmentedControl,
+  Typography,
+} from "@/components/ui";
 import { useAppTheme } from "@/theme/useAppTheme";
+import { getElevation } from "@/theme/tokens";
 
 const logoIcon = require("../assets/icon.png");
 
@@ -38,17 +46,18 @@ function translateFirebaseError(code?: string): string {
     case "auth/popup-closed-by-user":
       return "Se cerró la ventana de acceso con Google.";
     case "auth/unauthorized-domain":
-      return "Este dominio aún no está autorizado en Firebase Console (Authentication → Settings → Authorized domains).";
+      return "Este dominio aún no está autorizado en Firebase Console.";
     default:
       return "No se pudo completar la autenticación. Intenta de nuevo.";
   }
 }
 
 export default function LoginScreen() {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -80,6 +89,7 @@ export default function LoginScreen() {
   };
 
   const handleGoogleSignIn = async () => {
+    hapticLight();
     setErrorMsg(null);
     setInfoMsg(null);
 
@@ -96,7 +106,7 @@ export default function LoginScreen() {
         }
       } else {
         setInfoMsg(
-          "Para usar tu misma cuenta de Google en el APK sin configurar SHA-1 en Google Cloud, escribe tu Gmail arriba y toca '¿Olvidaste tu contraseña?' (o este botón) para asignarle una contraseña.",
+          "Escribe tu Gmail arriba y toca '¿Olvidaste tu contraseña?' (o este botón) para asignarle una contraseña y entrar desde la app.",
         );
       }
       return;
@@ -114,6 +124,7 @@ export default function LoginScreen() {
   };
 
   const handleResetPassword = async () => {
+    hapticSelection();
     const cleanEmail = email.trim();
     if (!cleanEmail) {
       setErrorMsg("Escribe tu correo arriba para enviarte el enlace de recuperación.");
@@ -146,188 +157,210 @@ export default function LoginScreen() {
           showsVerticalScrollIndicator={false}
         >
           <View className="w-full max-w-md self-center my-auto gap-6">
-          {/* ── Encabezado / Branding ──────────────────────────── */}
-          <View className="items-center gap-2">
-            <View
-              style={{
-                width: 72,
-                height: 72,
-                borderRadius: 18,
-                overflow: "hidden",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Image
-                source={logoIcon}
-                style={{ width: 72, height: 72 }}
-                resizeMode="cover"
-                accessibilityLabel="Logo de UNPO Finanzas"
-              />
+            {/* ── Branding ───────────────────────────────────────── */}
+            <View className="items-center gap-2.5">
+              <View
+                style={[
+                  {
+                    width: 68,
+                    height: 68,
+                    borderRadius: 18,
+                    borderCurve: "continuous",
+                    overflow: "hidden",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  },
+                  getElevation("raised", isDark),
+                ]}
+              >
+                <Image
+                  source={logoIcon}
+                  style={{ width: 68, height: 68 }}
+                  resizeMode="cover"
+                  accessibilityLabel="Logo de UNPO Finanzas"
+                />
+              </View>
+              <Typography variant="h1" className="mt-1 text-center">
+                UNPO Finanzas
+              </Typography>
+              <Typography variant="body" muted className="text-center max-w-xs">
+                {mode === "login"
+                  ? "Tu patrimonio, cuentas y metas en un solo lugar."
+                  : "Crea tu cuenta personal gratuita en segundos."}
+              </Typography>
             </View>
-            <Typography variant="h1" className="mt-2 text-center">
-              UNPO: Finanzas
-            </Typography>
-            <Typography variant="body" muted className="text-center">
-              {mode === "login"
-                ? "Inicia sesión para acceder a tus cuentas y metas"
-                : "Crea tu cuenta personal gratuita"}
-            </Typography>
-          </View>
 
-          {/* ── Selector Iniciar Sesión / Crear Cuenta ─────────── */}
-          <View className="flex-row bg-surface-700 p-1 rounded-2xl">
-            <Pressable
-              onPress={() => {
-                setMode("login");
+            {/* ── Selector Iniciar Sesión / Crear Cuenta ─────────── */}
+            <SegmentedControl
+              value={mode}
+              onChange={(next) => {
+                setMode(next);
                 setErrorMsg(null);
                 setInfoMsg(null);
               }}
-              className={`flex-1 py-2.5 rounded-xl items-center ${
-                mode === "login" ? "bg-surface-800 shadow-sm" : ""
-              }`}
-            >
-              <Typography
-                className={`font-semibold text-sm ${
-                  mode === "login" ? "text-text-primary" : "text-text-secondary"
-                }`}
-              >
-                Iniciar sesión
-              </Typography>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setMode("register");
-                setErrorMsg(null);
-                setInfoMsg(null);
-              }}
-              className={`flex-1 py-2.5 rounded-xl items-center ${
-                mode === "register" ? "bg-surface-800 shadow-sm" : ""
-              }`}
-            >
-              <Typography
-                className={`font-semibold text-sm ${
-                  mode === "register"
-                    ? "text-text-primary"
-                    : "text-text-secondary"
-                }`}
-              >
-                Crear cuenta
-              </Typography>
-            </Pressable>
-          </View>
-
-          {/* ── Formulario Email / Contraseña ──────────────────── */}
-          <Card className="gap-4 p-5">
-            <View className="gap-1.5">
-              <Typography variant="label">Correo electrónico</Typography>
-              <TextInput
-                value={email}
-                onChangeText={setEmail}
-                placeholder="tu@correo.com"
-                placeholderTextColor={colors.text.muted}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoComplete="email"
-                className="bg-surface-700/70 px-3.5 py-3 rounded-xl text-base text-text-primary"
-                style={{ fontFamily: "Inter_400Regular" }}
-              />
-            </View>
-
-            <View className="gap-1.5">
-              <View className="flex-row items-center justify-between">
-                <Typography variant="label">Contraseña</Typography>
-                {mode === "login" && (
-                  <Pressable onPress={handleResetPassword}>
-                    <Typography
-                      variant="caption"
-                      className="text-primary-600 font-semibold"
-                    >
-                      ¿Olvidaste tu contraseña?
-                    </Typography>
-                  </Pressable>
-                )}
-              </View>
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                placeholder="••••••••"
-                placeholderTextColor={colors.text.muted}
-                secureTextEntry
-                autoCapitalize="none"
-                className="bg-surface-700/70 px-3.5 py-3 rounded-xl text-base text-text-primary"
-                style={{ fontFamily: "Inter_400Regular" }}
-              />
-            </View>
-
-            {errorMsg ? (
-              <View className="flex-row items-center gap-2 bg-danger-50 p-3 rounded-xl">
-                <MaterialCommunityIcons
-                  name="alert-circle-outline"
-                  size={18}
-                  color={colors.danger[500]}
-                />
-                <Typography className="text-xs text-danger-600 flex-1">
-                  {errorMsg}
-                </Typography>
-              </View>
-            ) : null}
-
-            {infoMsg ? (
-              <View className="flex-row items-center gap-2 bg-success-50 p-3 rounded-xl">
-                <MaterialCommunityIcons
-                  name="check-circle-outline"
-                  size={18}
-                  color={colors.success[600]}
-                />
-                <Typography className="text-xs text-success-600 flex-1">
-                  {infoMsg}
-                </Typography>
-              </View>
-            ) : null}
-
-            <Button
-              title={mode === "login" ? "Ingresar" : "Registrarme"}
-              onPress={handleEmailAuth}
-              loading={loading}
-              className="mt-1"
+              options={[
+                { value: "login", label: "Iniciar sesión" },
+                { value: "register", label: "Crear cuenta" },
+              ]}
             />
-          </Card>
 
-          {/* ── Acceso rápido con Google ───────────────────────── */}
-          <View className="gap-3">
-            <View className="flex-row items-center gap-3">
-              <View className="flex-1 h-[1px] bg-surface-600" />
-              <Typography variant="caption" muted>
-                o continúa con
-              </Typography>
-              <View className="flex-1 h-[1px] bg-surface-600" />
-            </View>
+            {/* ── Formulario ─────────────────────────────────────── */}
+            <Card variant="elevated" padding="lg" className="gap-4">
+              <View className="gap-1.5">
+                <Typography variant="label" muted>
+                  Correo electrónico
+                </Typography>
+                <View
+                  className="flex-row items-center gap-2.5 bg-surface-700/75 border border-surface-600/60 px-3.5 py-2.5 rounded-[14px]"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <MaterialCommunityIcons
+                    name="email-outline"
+                    size={18}
+                    color={colors.text.muted}
+                  />
+                  <TextInput
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="tu@correo.com"
+                    placeholderTextColor={colors.text.muted}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoComplete="email"
+                    className="flex-1 text-[15px] text-text-primary py-0.5"
+                    style={{ fontFamily: "Inter_400Regular", minWidth: 0 }}
+                  />
+                </View>
+              </View>
 
-            <Pressable
-              onPress={handleGoogleSignIn}
-              disabled={googleLoading}
-              className="flex-row items-center justify-center gap-2.5 bg-surface-800 border border-surface-600 py-3.5 px-4 rounded-2xl active:bg-surface-700"
-            >
-              <MaterialCommunityIcons
-                name="google"
-                size={20}
-                color={colors.primary[600]}
+              <View className="gap-1.5">
+                <View className="flex-row items-center justify-between">
+                  <Typography variant="label" muted>
+                    Contraseña
+                  </Typography>
+                  {mode === "login" && (
+                    <Pressable onPress={handleResetPassword} hitSlop={8}>
+                      <Typography
+                        variant="caption"
+                        className="text-primary-600 font-semibold"
+                      >
+                        ¿Olvidaste tu contraseña?
+                      </Typography>
+                    </Pressable>
+                  )}
+                </View>
+                <View
+                  className="flex-row items-center gap-2.5 bg-surface-700/75 border border-surface-600/60 px-3.5 py-2.5 rounded-[14px]"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <MaterialCommunityIcons
+                    name="lock-outline"
+                    size={18}
+                    color={colors.text.muted}
+                  />
+                  <TextInput
+                    value={password}
+                    onChangeText={setPassword}
+                    placeholder="••••••••"
+                    placeholderTextColor={colors.text.muted}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    className="flex-1 text-[15px] text-text-primary py-0.5"
+                    style={{ fontFamily: "Inter_400Regular", minWidth: 0 }}
+                  />
+                  <Pressable
+                    onPress={() => {
+                      hapticSelection();
+                      setShowPassword((v) => !v);
+                    }}
+                    hitSlop={8}
+                    accessibilityLabel={
+                      showPassword ? "Ocultar contraseña" : "Mostrar contraseña"
+                    }
+                  >
+                    <MaterialCommunityIcons
+                      name={showPassword ? "eye-off-outline" : "eye-outline"}
+                      size={18}
+                      color={colors.text.muted}
+                    />
+                  </Pressable>
+                </View>
+              </View>
+
+              {errorMsg ? (
+                <View
+                  className="flex-row items-center gap-2 bg-danger-500/10 border border-danger-500/25 p-3 rounded-[12px]"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <MaterialCommunityIcons
+                    name="alert-circle-outline"
+                    size={18}
+                    color={colors.danger[500]}
+                  />
+                  <Typography className="text-xs text-danger-600 flex-1">
+                    {errorMsg}
+                  </Typography>
+                </View>
+              ) : null}
+
+              {infoMsg ? (
+                <View
+                  className="flex-row items-center gap-2 bg-success-500/10 border border-success-500/25 p-3 rounded-[12px]"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <MaterialCommunityIcons
+                    name="check-circle-outline"
+                    size={18}
+                    color={colors.success[600]}
+                  />
+                  <Typography className="text-xs text-success-600 flex-1">
+                    {infoMsg}
+                  </Typography>
+                </View>
+              ) : null}
+
+              <Button
+                title={mode === "login" ? "Ingresar" : "Crear cuenta"}
+                onPress={handleEmailAuth}
+                loading={loading}
+                className="mt-1"
               />
-              <Typography className="font-semibold text-text-primary">
-                {googleLoading
-                  ? "Conectando..."
-                  : Platform.OS === "web"
-                    ? "Continuar con Google"
-                    : "Vincular contraseña a mi Gmail"}
-              </Typography>
-            </Pressable>
-          </View>
+            </Card>
+
+            {/* ── Acceso rápido con Google ───────────────────────── */}
+            <View className="gap-3">
+              <View className="flex-row items-center gap-3">
+                <View className="flex-1 h-[1px] bg-surface-600/80" />
+                <Typography variant="caption" muted>
+                  o continúa con
+                </Typography>
+                <View className="flex-1 h-[1px] bg-surface-600/80" />
+              </View>
+
+              <PressableScale
+                onPress={handleGoogleSignIn}
+                disabled={googleLoading}
+                scaleTo={0.97}
+                className="flex-row items-center justify-center gap-2.5 bg-surface-800 border border-surface-600 py-3.5 px-4 rounded-[16px]"
+                style={{ borderCurve: "continuous" }}
+              >
+                <MaterialCommunityIcons
+                  name="google"
+                  size={19}
+                  color={colors.primary[600]}
+                />
+                <Typography className="font-semibold text-[14px] text-text-primary">
+                  {googleLoading
+                    ? "Conectando..."
+                    : Platform.OS === "web"
+                      ? "Continuar con Google"
+                      : "Vincular contraseña a mi Gmail"}
+                </Typography>
+              </PressableScale>
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
-

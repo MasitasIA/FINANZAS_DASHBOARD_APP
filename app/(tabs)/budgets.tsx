@@ -1,16 +1,20 @@
 import React, { useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  Modal,
-  Pressable,
-  ScrollView,
-  TextInput,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Button, Card, Typography } from "@/components/ui";
+import {
+  AnimatedProgressBar,
+  Badge,
+  Button,
+  Card,
+  ListSkeleton,
+  SegmentedControl,
+  SheetModal,
+  Typography,
+} from "@/components/ui";
+import { hapticSelection } from "@/lib/haptics";
+import { showToast } from "@/store/toast.store";
 import { useAppTheme } from "@/theme/useAppTheme";
 import { useThemeStore } from "@/store/theme.store";
 import { useBudgets, useDeleteBudget, useSetBudget } from "@/hooks/useBudgets";
@@ -54,7 +58,9 @@ export default function BudgetsScreen() {
   const now = useMemo(() => new Date(), []);
   const [selectedYear, setSelectedYear] = useState(now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1); // 1-12
-  const [currency, setCurrency] = useState<Currency>(preferredCurrency || "ARS");
+  const [currency, setCurrency] = useState<Currency>(
+    preferredCurrency || "ARS",
+  );
   const [showModal, setShowModal] = useState(false);
   const [selectedCatId, setSelectedCatId] = useState("");
   const [amountStr, setAmountStr] = useState("");
@@ -112,7 +118,8 @@ export default function BudgetsScreen() {
       (acc, b) => acc + (b.spentAmount ?? 0),
       0,
     );
-    const pct = totalLimit > 0 ? Math.round((totalSpent / totalLimit) * 100) : 0;
+    const pct =
+      totalLimit > 0 ? Math.round((totalSpent / totalLimit) * 100) : 0;
     return { totalLimit, totalSpent, pct };
   }, [budgets]);
 
@@ -162,7 +169,13 @@ export default function BudgetsScreen() {
         amount: parsed,
       },
       {
-        onSuccess: () => setShowModal(false),
+        onSuccess: () => {
+          setShowModal(false);
+          showToast({ type: "success", title: "Presupuesto guardado" });
+        },
+        onError: () => {
+          showToast({ type: "error", title: "No se pudo guardar" });
+        },
       },
     );
   };
@@ -198,11 +211,7 @@ export default function BudgetsScreen() {
             </View>
           </View>
 
-          <Button
-            title="+ Nuevo"
-            size="sm"
-            onPress={() => handleOpenModal()}
-          />
+          <Button title="+ Nuevo" size="sm" onPress={() => handleOpenModal()} />
         </View>
 
         {/* Selector de Período (Mes y Año) */}
@@ -291,54 +300,43 @@ export default function BudgetsScreen() {
         </View>
 
         {/* Resumen consolidado de presupuestos */}
-        <Card className="p-4 mb-5 gap-3">
+        <Card variant="hero" padding="md" className="mb-5 gap-3">
           <View className="flex-row items-center justify-between">
             <View>
-              <Typography variant="caption" muted>
-                Consumo global del mes ({currency})
+              <Typography variant="label" muted>
+                Consumo global ({currency})
               </Typography>
-              <Typography variant="h2" className="mt-0.5">
+              <Typography variant="hero" className="mt-1">
                 {fmt(totals.totalSpent)}{" "}
                 <Typography variant="caption" muted>
                   / {fmt(totals.totalLimit)}
                 </Typography>
               </Typography>
             </View>
-            <View
-              className={`px-3 py-1 rounded-full ${
+            <Badge
+              size="sm"
+              variant={
                 totals.pct >= 100
-                  ? "bg-danger-500/15"
+                  ? "danger"
                   : totals.pct >= 80
-                    ? "bg-warning-500/15"
-                    : "bg-success-500/15"
-              }`}
-            >
-              <Typography
-                className={`text-xs font-bold ${
-                  totals.pct >= 100
-                    ? "text-danger-500"
-                    : totals.pct >= 80
-                      ? "text-warning-500"
-                      : "text-success-500"
-                }`}
-              >
-                {totals.pct}% usado
-              </Typography>
-            </View>
-          </View>
-
-          <View className="h-2.5 w-full bg-surface-700 rounded-full overflow-hidden">
-            <View
-              className={`h-full rounded-full ${
-                totals.pct >= 100
-                  ? "bg-danger-500"
-                  : totals.pct >= 80
-                    ? "bg-warning-500"
-                    : "bg-success-500"
-              }`}
-              style={{ width: `${Math.min(100, totals.pct)}%` }}
+                    ? "warning"
+                    : "success"
+              }
+              label={`${totals.pct}% usado`}
             />
           </View>
+
+          <AnimatedProgressBar
+            progress={Math.min(100, totals.pct)}
+            color={
+              totals.pct >= 100
+                ? colors.danger[500]
+                : totals.pct >= 80
+                  ? colors.warning[500]
+                  : colors.success[500]
+            }
+            height={8}
+          />
         </Card>
 
         {/* Alertas predictivas de ritmo de gasto (Burn-Rate) */}
@@ -360,11 +358,17 @@ export default function BudgetsScreen() {
                 variant="caption"
                 className="text-text-primary text-xs"
               >
-                • <Typography className="font-bold text-xs">{al.categoryName}</Typography>: al ritmo actual cerrarías en{" "}
+                •{" "}
+                <Typography className="font-bold text-xs">
+                  {al.categoryName}
+                </Typography>
+                : al ritmo actual cerrarías en{" "}
                 <Typography className="font-bold text-danger-500 text-xs">
                   {fmt(al.projectedTotal)} ({al.projectedPercentage}%)
                 </Typography>
-                {al.projectedOverrun > 0 ? ` (+${fmt(al.projectedOverrun)} exceso)` : ""}
+                {al.projectedOverrun > 0
+                  ? ` (+${fmt(al.projectedOverrun)} exceso)`
+                  : ""}
               </Typography>
             ))}
           </Card>
@@ -389,7 +393,12 @@ export default function BudgetsScreen() {
                 variant="caption"
                 className="text-text-primary text-xs"
               >
-                • <Typography className="font-bold text-xs">{an.categoryName}</Typography>: {an.reason} ({fmt(an.spentAmount)} vs base {fmt(an.baselineAmount)})
+                •{" "}
+                <Typography className="font-bold text-xs">
+                  {an.categoryName}
+                </Typography>
+                : {an.reason} ({fmt(an.spentAmount)} vs base{" "}
+                {fmt(an.baselineAmount)})
               </Typography>
             ))}
           </Card>
@@ -442,9 +451,7 @@ export default function BudgetsScreen() {
 
         {/* Lista de presupuestos */}
         {isLoading ? (
-          <View className="py-12 items-center">
-            <ActivityIndicator size="large" color={colors.primary[500]} />
-          </View>
+          <ListSkeleton count={4} />
         ) : budgets.length === 0 ? (
           <Card className="p-8 items-center gap-3">
             <View className="w-12 h-12 rounded-2xl bg-primary-600/15 items-center justify-center">
@@ -614,164 +621,129 @@ export default function BudgetsScreen() {
         )}
       </ScrollView>
 
-      {/* Modal Configurar Presupuesto */}
-      <Modal
+      {/* Sheet Configurar Presupuesto */}
+      <SheetModal
         visible={showModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowModal(false)}
+        onClose={() => setShowModal(false)}
+        title="Configurar presupuesto"
+        subtitle={`Límite ${selectedPeriod === "weekly" ? "semanal" : "mensual"} en ${currency}`}
       >
-        <Pressable
-          onPress={() => setShowModal(false)}
-          className="flex-1 bg-black/50 items-center justify-center px-5"
-        >
-          <Pressable
-            onPress={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-lg gap-4"
-          >
-            <View className="flex-row items-center justify-between">
-              <View>
-                <Typography variant="h3">Configurar presupuesto</Typography>
-                <Typography variant="caption" muted className="text-xs">
-                  Establece un límite {selectedPeriod === "weekly" ? "semanal" : "mensual"} en {currency}
-                </Typography>
-              </View>
-              <Pressable
-                onPress={() => setShowModal(false)}
-                className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center active:opacity-80"
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={16}
-                  color={colors.text.secondary}
-                />
-              </Pressable>
-            </View>
+        <View className="gap-4 pb-2">
+          <SegmentedControl
+            size="sm"
+            value={selectedPeriod}
+            onChange={setSelectedPeriod}
+            options={[
+              { value: "monthly", label: "Mensual" },
+              { value: "weekly", label: "Semanal" },
+            ]}
+          />
 
-            {/* Período: Mensual vs Semanal */}
-            <View className="flex-row gap-2">
-              {(["monthly", "weekly"] as const).map((p) => (
-                <Pressable
-                  key={p}
-                  onPress={() => setSelectedPeriod(p)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: selectedPeriod === p }}
-                  className={`flex-1 py-2 rounded-xl border items-center ${
-                    selectedPeriod === p
-                      ? "bg-primary-600 border-primary-600"
-                      : "bg-surface-700/60 border-surface-600"
-                  }`}
-                >
-                  <Typography
-                    className={`text-xs font-bold ${
-                      selectedPeriod === p ? "text-white" : "text-text-primary"
+          <View className="gap-1.5">
+            <Typography variant="label" muted>
+              Categoría
+            </Typography>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerClassName="gap-2 py-1"
+            >
+              {expenseCategories.map((cat) => {
+                const isSel = selectedCatId === cat.id;
+                return (
+                  <Pressable
+                    key={cat.id}
+                    onPress={() => {
+                      hapticSelection();
+                      setSelectedCatId(cat.id);
+                      const existing = budgets.find(
+                        (b) => b.categoryId === cat.id,
+                      );
+                      setAmountStr(
+                        existing ? numberToMoneyInput(existing.amount) : "",
+                      );
+                    }}
+                    className={`flex-row items-center px-3 py-2 rounded-[12px] gap-2 border ${
+                      isSel
+                        ? "bg-primary-600 border-primary-600"
+                        : "bg-surface-700/70 border-surface-600/50"
                     }`}
                   >
-                    {p === "monthly" ? "Mensual" : "Semanal"}
-                  </Typography>
-                </Pressable>
-              ))}
-            </View>
-
-            <View className="gap-1.5">
-              <Typography variant="label" className="text-xs">
-                Selecciona categoría
-              </Typography>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerClassName="gap-2 py-1"
-              >
-                {expenseCategories.map((cat) => {
-                  const isSel = selectedCatId === cat.id;
-                  return (
-                    <Pressable
-                      key={cat.id}
-                      onPress={() => {
-                        setSelectedCatId(cat.id);
-                        const existing = budgets.find(
-                          (b) => b.categoryId === cat.id,
-                        );
-                        setAmountStr(
-                          existing ? numberToMoneyInput(existing.amount) : "",
-                        );
-                      }}
-                      className={`flex-row items-center px-3 py-2 rounded-2xl gap-2 border ${
+                    <MaterialCommunityIcons
+                      name={
+                        (cat.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
+                        "tag"
+                      }
+                      size={14}
+                      color={isSel ? colors.white : cat.color}
+                    />
+                    <Typography
+                      className={`text-xs ${
                         isSel
-                          ? "bg-primary-600 border-primary-600"
-                          : "bg-surface-700/60 border-transparent"
+                          ? "font-semibold text-white"
+                          : "text-text-primary font-medium"
                       }`}
                     >
-                      <MaterialCommunityIcons
-                        name={
-                          (cat.icon as keyof typeof MaterialCommunityIcons.glyphMap) ||
-                          "tag"
-                        }
-                        size={14}
-                        color={isSel ? colors.white : cat.color}
-                      />
-                      <Typography
-                        className={`text-xs ${
-                          isSel
-                            ? "font-semibold text-white"
-                            : "text-text-primary"
-                        }`}
-                      >
-                        {cat.name}
-                      </Typography>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
+                      {cat.name}
+                    </Typography>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
 
-            <View className="gap-1.5">
-              <Typography variant="label" className="text-xs">
-                Monto límite mensual ({currency})
-              </Typography>
-              <TextInput
-                value={amountStr}
-                onChangeText={(txt) => setAmountStr(formatMoneyInput(txt))}
-                placeholder="0,00"
-                placeholderTextColor={colors.text.muted}
-                keyboardType="decimal-pad"
-                className="bg-surface-700/60 p-3 rounded-2xl text-text-primary text-xl font-bold"
-                style={{ fontFamily: "Inter_700Bold" }}
-              />
-            </View>
+          <View className="gap-1.5">
+            <Typography variant="label" muted>
+              Monto límite ({currency})
+            </Typography>
+            <TextInput
+              value={amountStr}
+              onChangeText={(txt) => setAmountStr(formatMoneyInput(txt))}
+              placeholder="0,00"
+              placeholderTextColor={colors.text.muted}
+              keyboardType="decimal-pad"
+              className="bg-surface-700/80 border border-surface-600/60 px-4 py-3.5 rounded-[14px] text-text-primary text-2xl font-bold"
+              style={{ fontFamily: "Inter_700Bold" }}
+            />
+          </View>
 
-            <View className="gap-2 pt-2">
+          <View className="gap-2 pt-1">
+            <Button
+              title={
+                budgets.some((b) => b.categoryId === selectedCatId)
+                  ? "Actualizar presupuesto"
+                  : "Guardar presupuesto"
+              }
+              onPress={handleSave}
+              loading={setBudgetMutation.isPending}
+            />
+
+            {Boolean(budgets.find((b) => b.categoryId === selectedCatId)) && (
               <Button
-                title={
-                  budgets.some((b) => b.categoryId === selectedCatId)
-                    ? "Actualizar presupuesto"
-                    : "Guardar presupuesto"
-                }
-                onPress={handleSave}
-                loading={setBudgetMutation.isPending}
+                title="Eliminar presupuesto"
+                variant="danger"
+                onPress={() => {
+                  const existing = budgets.find(
+                    (b) => b.categoryId === selectedCatId,
+                  );
+                  if (existing) {
+                    deleteBudgetMutation.mutate(existing.id, {
+                      onSuccess: () => {
+                        setShowModal(false);
+                        showToast({
+                          type: "info",
+                          title: "Presupuesto eliminado",
+                        });
+                      },
+                    });
+                  }
+                }}
+                loading={deleteBudgetMutation.isPending}
               />
-
-              {Boolean(budgets.find((b) => b.categoryId === selectedCatId)) && (
-                <Button
-                  title="Eliminar presupuesto"
-                  variant="danger"
-                  onPress={() => {
-                    const existing = budgets.find(
-                      (b) => b.categoryId === selectedCatId,
-                    );
-                    if (existing) {
-                      deleteBudgetMutation.mutate(existing.id, {
-                        onSuccess: () => setShowModal(false),
-                      });
-                    }
-                  }}
-                  loading={deleteBudgetMutation.isPending}
-                />
-              )}
-            </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+            )}
+          </View>
+        </View>
+      </SheetModal>
     </SafeAreaView>
   );
 }

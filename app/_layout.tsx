@@ -13,6 +13,7 @@ import {
 } from "@expo-google-fonts/inter";
 import { NavigationBar } from "expo-navigation-bar";
 import { Stack, router, useSegments } from "expo-router";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -29,7 +30,7 @@ import {
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { RecurringAutoProcessor } from "@/components/recurring/RecurringAutoProcessor";
-import { OfflineBanner, Typography } from "@/components/ui";
+import { OfflineBanner, ToastHost, Typography } from "@/components/ui";
 import { auth, isFirebaseConfigured } from "@/lib/firebase";
 
 SplashScreen.preventAutoHideAsync();
@@ -63,7 +64,6 @@ export default function RootLayout() {
     if (loaded && themeHydrated) SplashScreen.hideAsync();
   }, [loaded, themeHydrated]);
 
-  // Verificación silenciosa de actualizaciones OTA al iniciar y al volver a primer plano
   useEffect(() => {
     if (!Updates.isEnabled) return;
 
@@ -119,136 +119,135 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (Platform.OS !== "android") return;
-
-    // Respetar la barra de navegación del sistema (Safe Area inferior) sin ocultarla
     NavigationBar.setHidden(false);
     NavigationBar.setStyle(isDark ? "light" : "dark");
   }, [isDark]);
 
   if (!loaded || !authReady || !themeHydrated) {
     return (
-      <SafeAreaProvider>
-        <ThemeProvider>
-          <View className="flex-1 bg-surface-900 items-center justify-center">
-            <ActivityIndicator size="large" color={colors.primary[500]} />
-          </View>
-        </ThemeProvider>
-      </SafeAreaProvider>
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <SafeAreaProvider>
+          <ThemeProvider>
+            <View className="flex-1 bg-surface-900 items-center justify-center">
+              <ActivityIndicator size="large" color={colors.primary[500]} />
+            </View>
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
     );
   }
 
+  const sharedHeaderOptions = {
+    headerShown: true,
+    headerShadowVisible: false,
+    headerStyle: { backgroundColor: colors.surface[900] },
+    headerTintColor: colors.text.primary,
+    headerTitleStyle: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 17,
+      color: colors.text.primary,
+    },
+    headerBackButtonDisplayMode: "minimal" as const,
+  };
+
   return (
-    <SafeAreaProvider>
-      <ThemeProvider>
-        <QueryClientProvider client={queryClient}>
-          <ThemeSync
-            enabled={!isFirebaseConfigured || Boolean(user)}
-          />
-          <StatusBar style={isDark ? "light" : "dark"} />
-          <NavigationBar style={isDark ? "light" : "dark"} />
-          <OfflineBanner />
-          <RecurringAutoProcessor
-            enabled={!isFirebaseConfigured || Boolean(user)}
-          />
-        {updateReady && (
-          <View className="bg-primary-600 px-4 pt-10 pb-2.5 flex-row items-center justify-between">
-            <View className="flex-row items-center gap-2 flex-1 mr-2">
-              <MaterialCommunityIcons
-                name="cloud-check-outline"
-                size={18}
-                color={colors.white}
-              />
-              <Typography
-                variant="caption"
-                className="text-white font-semibold flex-1"
-              >
-                Nueva versión descargada y lista
-              </Typography>
-            </View>
-            <Pressable
-              onPress={() => Updates.reloadAsync()}
-              className="bg-white px-3 py-1 rounded-full active:opacity-80"
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <ThemeProvider>
+          <QueryClientProvider client={queryClient}>
+            <ThemeSync enabled={!isFirebaseConfigured || Boolean(user)} />
+            <StatusBar style={isDark ? "light" : "dark"} />
+            <NavigationBar style={isDark ? "light" : "dark"} />
+            <OfflineBanner />
+            <RecurringAutoProcessor
+              enabled={!isFirebaseConfigured || Boolean(user)}
+            />
+            {updateReady && (
+              <View className="bg-primary-600 px-4 pt-10 pb-2.5 flex-row items-center justify-between">
+                <View className="flex-row items-center gap-2 flex-1 mr-2">
+                  <MaterialCommunityIcons
+                    name="cloud-check-outline"
+                    size={18}
+                    color={colors.white}
+                  />
+                  <Typography
+                    variant="caption"
+                    className="text-white font-semibold flex-1"
+                  >
+                    Nueva versión descargada y lista
+                  </Typography>
+                </View>
+                <Pressable
+                  onPress={() => Updates.reloadAsync()}
+                  className="bg-white px-3 py-1 rounded-full active:opacity-80"
+                >
+                  <Typography
+                    variant="caption"
+                    className="text-primary-600 font-bold"
+                  >
+                    Actualizar ahora
+                  </Typography>
+                </Pressable>
+              </View>
+            )}
+            <Stack
+              screenOptions={{
+                headerShown: false,
+                contentStyle: { backgroundColor: colors.surface[900] },
+              }}
             >
-              <Typography
-                variant="caption"
-                className="text-primary-600 font-bold"
-              >
-                Actualizar ahora
-              </Typography>
-            </Pressable>
-          </View>
-        )}
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: colors.surface[900] },
-          }}
-        >
-          <Stack.Screen name="login" options={{ headerShown: false }} />
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen
-            name="accounts/[id]"
-            options={{
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.surface[800] },
-              headerTintColor: colors.text.primary,
-              headerTitle: "Cuenta",
-              headerBackButtonDisplayMode: "minimal",
-            }}
-          />
-          <Stack.Screen
-            name="goals/[id]"
-            options={{
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.surface[800] },
-              headerTintColor: colors.text.primary,
-              headerTitle: "Meta de ahorro",
-              headerBackButtonDisplayMode: "minimal",
-            }}
-          />
-          <Stack.Screen
-            name="accounts/new"
-            options={{
-              presentation: "modal",
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.surface[800] },
-              headerTintColor: colors.text.primary,
-              headerTitle: "Nueva cuenta",
-            }}
-          />
-          <Stack.Screen
-            name="goals/new"
-            options={{
-              presentation: "modal",
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.surface[800] },
-              headerTintColor: colors.text.primary,
-              headerTitle: "Nueva meta",
-            }}
-          />
-          <Stack.Screen
-            name="transaction/new"
-            options={{
-              presentation: "modal",
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.surface[800] },
-              headerTintColor: colors.text.primary,
-              headerTitle: "Nueva transacción",
-            }}
-          />
-          <Stack.Screen
-            name="recurring/index"
-            options={{
-              headerShown: true,
-              headerStyle: { backgroundColor: colors.surface[800] },
-              headerTintColor: colors.text.primary,
-              headerTitle: "Gastos e ingresos automáticos",
-              headerBackButtonDisplayMode: "minimal",
-            }}
-          />
-        </Stack>
-        </QueryClientProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+              <Stack.Screen name="login" options={{ headerShown: false }} />
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen
+                name="accounts/[id]"
+                options={{
+                  ...sharedHeaderOptions,
+                  headerTitle: "Cuenta",
+                }}
+              />
+              <Stack.Screen
+                name="goals/[id]"
+                options={{
+                  ...sharedHeaderOptions,
+                  headerTitle: "Meta de ahorro",
+                }}
+              />
+              <Stack.Screen
+                name="accounts/new"
+                options={{
+                  ...sharedHeaderOptions,
+                  presentation: "modal",
+                  headerTitle: "Nueva cuenta",
+                }}
+              />
+              <Stack.Screen
+                name="goals/new"
+                options={{
+                  ...sharedHeaderOptions,
+                  presentation: "modal",
+                  headerTitle: "Nueva meta",
+                }}
+              />
+              <Stack.Screen
+                name="transaction/new"
+                options={{
+                  ...sharedHeaderOptions,
+                  presentation: "modal",
+                  headerTitle: "Nuevo movimiento",
+                }}
+              />
+              <Stack.Screen
+                name="recurring/index"
+                options={{
+                  ...sharedHeaderOptions,
+                  headerTitle: "Automático",
+                }}
+              />
+            </Stack>
+            <ToastHost />
+          </QueryClientProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }

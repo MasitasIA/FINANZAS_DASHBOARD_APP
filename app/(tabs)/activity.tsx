@@ -1,26 +1,28 @@
 import React, { useMemo, useState } from "react";
 import {
-  ActivityIndicator,
-  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
-  StyleSheet,
   TextInput,
   View,
 } from "react-native";
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
+  Badge,
   Button,
   Card,
   ConfirmModal,
+  EmptyState,
+  ListSkeleton,
+  PressableScale,
+  SegmentedControl,
+  SheetModal,
   Typography,
 } from "@/components/ui";
+import { hapticSelection } from "@/lib/haptics";
+import { showToast } from "@/store/toast.store";
 import { useAppTheme } from "@/theme/useAppTheme";
 import { useThemeStore } from "@/store/theme.store";
 import {
@@ -75,7 +77,6 @@ function isGoalWithdrawalTx(tx: Transaction): boolean {
 
 export default function LatestActivityScreen() {
   const { colors } = useAppTheme();
-  const insets = useSafeAreaInsets();
   const toggleSidebar = useThemeStore((s) => s.toggleSidebar);
   const privacyMode = useThemeStore((s) => s.privacyMode);
 
@@ -343,6 +344,10 @@ export default function LatestActivityScreen() {
         onSuccess: () => {
           setIsEditing(false);
           setSelectedTx(null);
+          showToast({ type: "success", title: "Movimiento actualizado" });
+        },
+        onError: () => {
+          showToast({ type: "error", title: "No se pudo actualizar" });
         },
       },
     );
@@ -354,6 +359,10 @@ export default function LatestActivityScreen() {
       onSuccess: () => {
         setShowDeleteConfirm(false);
         setSelectedTx(null);
+        showToast({ type: "info", title: "Movimiento eliminado" });
+      },
+      onError: () => {
+        showToast({ type: "error", title: "No se pudo eliminar" });
       },
     });
   };
@@ -481,36 +490,19 @@ export default function LatestActivityScreen() {
         </View>
 
         {/* ── Filtros por Tipo (Todos, Gastos, Ingresos, Metas, Transf.) ── */}
-        <View className="flex-row bg-surface-800 p-1 rounded-2xl border border-surface-600 mb-3">
-          {[
-            { id: "all" as const, label: "Todos" },
-            { id: "expense" as const, label: "Gastos" },
-            { id: "income" as const, label: "Ingresos" },
-            { id: "goals" as const, label: "Metas" },
-            { id: "transfer" as const, label: "Transf." },
-          ].map((tab) => {
-            const active = activityFilter === tab.id;
-            return (
-              <Pressable
-                key={tab.id}
-                onPress={() => setActivityFilter(tab.id)}
-                className={`flex-1 py-2 rounded-xl items-center ${
-                  active ? "bg-primary-600" : ""
-                }`}
-              >
-                <Typography
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  className={`text-xs font-bold ${
-                    active ? "text-white" : "text-text-secondary"
-                  }`}
-                >
-                  {tab.label}
-                </Typography>
-              </Pressable>
-            );
-          })}
-        </View>
+        <SegmentedControl
+          size="sm"
+          className="mb-3"
+          value={activityFilter}
+          onChange={setActivityFilter}
+          options={[
+            { value: "all", label: "Todos" },
+            { value: "expense", label: "Gastos" },
+            { value: "income", label: "Ingresos" },
+            { value: "goals", label: "Metas" },
+            { value: "transfer", label: "Transf." },
+          ]}
+        />
 
         {/* ── Filtro horizontal por Cuenta ────────────────────── */}
         {accounts.length > 0 && (
@@ -567,97 +559,67 @@ export default function LatestActivityScreen() {
           </ScrollView>
         )}
 
-        {/* ── Tarjeta Resumen del Mes (Separando Ingresos, Gastos y Ahorros en Metas) ── */}
+        {/* ── Resumen compacto del Mes (Ingresos, Gastos y Metas) ── */}
         {monthSearchedTransactions.length > 0 && (
-          <Card className="p-3.5 mb-5 gap-2">
-            {/* Ingresos */}
-            <View className="flex-row items-center justify-between bg-success-500/10 px-3 py-2 rounded-xl border border-success-500/20">
-              <View className="flex-row items-center gap-2">
-                <MaterialCommunityIcons
-                  name="arrow-up-circle-outline"
-                  size={16}
-                  color={colors.success[500]}
-                />
-                <Typography variant="caption" muted className="text-xs">
-                  Ingresos en {MONTH_NAMES[selectedMonth]}
+          <Card padding="sm" className="mb-5">
+            <View className="flex-row gap-2">
+              <View className="flex-1 bg-surface-700/60 px-3 py-2.5 rounded-[14px] gap-0.5">
+                <Typography variant="caption" muted className="text-[11px]">
+                  Ingresos
+                </Typography>
+                <Typography
+                  variant="numeric"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-[14px] text-success-600"
+                >
+                  +{formatAmount(summary.income, summary.currency)}
                 </Typography>
               </View>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="text-sm font-bold text-success-500"
-              >
-                + {formatAmount(summary.income, summary.currency)}
-              </Typography>
-            </View>
 
-            {/* Gastos reales (sin ahorros en metas) */}
-            <View className="flex-row items-center justify-between bg-danger-500/10 px-3 py-2 rounded-xl border border-danger-500/20">
-              <View className="flex-row items-center gap-2">
-                <MaterialCommunityIcons
-                  name="arrow-down-circle-outline"
-                  size={16}
-                  color={colors.danger[500]}
-                />
-                <Typography variant="caption" muted className="text-xs">
-                  Gastos en {MONTH_NAMES[selectedMonth]}
+              <View className="flex-1 bg-surface-700/60 px-3 py-2.5 rounded-[14px] gap-0.5">
+                <Typography variant="caption" muted className="text-[11px]">
+                  Gastos
+                </Typography>
+                <Typography
+                  variant="numeric"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-[14px] text-danger-500"
+                >
+                  -{formatAmount(summary.expense, summary.currency)}
                 </Typography>
               </View>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="text-sm font-bold text-danger-500"
-              >
-                - {formatAmount(summary.expense, summary.currency)}
-              </Typography>
-            </View>
 
-            {/* Ahorros en metas (Separados de los gastos) */}
-            <View className="flex-row items-center justify-between bg-primary-600/10 px-3 py-2 rounded-xl border border-primary-600/20">
-              <View className="flex-row items-center gap-2">
-                <MaterialCommunityIcons
-                  name="piggy-bank-outline"
-                  size={16}
-                  color={colors.primary[600]}
-                />
-                <Typography variant="caption" muted className="text-xs">
-                  Ahorros en metas ({goalTransactions.length})
+              <View className="flex-1 bg-surface-700/60 px-3 py-2.5 rounded-[14px] gap-0.5">
+                <Typography variant="caption" muted className="text-[11px]">
+                  Metas ({goalTransactions.length})
+                </Typography>
+                <Typography
+                  variant="numeric"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  className="text-[14px] text-primary-600"
+                >
+                  {formatAmount(summary.goalSavings, summary.currency)}
                 </Typography>
               </View>
-              <Typography
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                className="text-sm font-bold text-primary-600"
-              >
-                {formatAmount(summary.goalSavings, summary.currency)}
-              </Typography>
             </View>
           </Card>
         )}
 
         {/* ── Contenido Principal del Mes ─────────────────────── */}
         {isLoading ? (
-          <View className="py-16 items-center">
-            <ActivityIndicator size="large" color={colors.primary[500]} />
-          </View>
+          <ListSkeleton count={5} />
         ) : visibleGoalTransactions.length === 0 &&
           groupedRegularByDate.length === 0 ? (
-          <Card className="p-8 items-center gap-3">
-            <View className="w-12 h-12 rounded-2xl bg-primary-600/15 items-center justify-center">
-              <MaterialCommunityIcons
-                name="calendar-blank-outline"
-                size={26}
-                color={colors.primary[600]}
-              />
-            </View>
-            <Typography variant="h3" className="text-center">
-              Sin movimientos en {MONTH_NAMES[selectedMonth]} {selectedYear}
-            </Typography>
-            <Typography variant="caption" muted className="text-center">
-              Usa las flechas superiores para consultar otros meses o limpia los
-              filtros activos.
-            </Typography>
-          </Card>
+          <EmptyState
+            icon="calendar-blank-outline"
+            title={`Sin movimientos en ${MONTH_NAMES[selectedMonth]} ${selectedYear}`}
+            description="Usa las flechas superiores para consultar otros meses o limpia los filtros activos."
+            actionLabel="Registrar movimiento"
+            onAction={() => router.push("/transaction/new")}
+          />
         ) : (
           <View className="gap-6">
             {/* ── SECCIÓN 1: Ahorros en Metas del Mes (Separada de Gastos) ── */}
@@ -988,360 +950,361 @@ export default function LatestActivityScreen() {
         )}
       </ScrollView>
 
-      {/* ── Modal Detalle y Edición de Movimiento ────────────── */}
-      <Modal
+      {/* ── Sheet Detalle y Edición de Movimiento ────────────── */}
+      <SheetModal
         visible={Boolean(selectedTx)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSelectedTx(null)}
+        onClose={() => setSelectedTx(null)}
+        title={isEditing ? "Editar movimiento" : "Detalle del movimiento"}
       >
-        <View
-          style={{
-            flex: 1,
-            paddingTop: Math.max(insets.top, 20),
-            paddingBottom: Math.max(insets.bottom, 20),
-          }}
-          className="flex-1 bg-black/60 items-center justify-center px-4"
-        >
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setSelectedTx(null)}
-          />
-
-          {selectedTx && (
-            <View className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-xl gap-4">
-              <View className="flex-row items-center justify-between pb-2 border-b border-surface-600/40">
-                <Typography variant="h3">
-                  {isEditing ? "Editar movimiento" : "Detalle del movimiento"}
-                </Typography>
-                <Pressable
-                  onPress={() => setSelectedTx(null)}
-                  className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center"
+        {selectedTx && (
+          <View className="gap-4 pb-2">
+            {!isEditing ? (
+              <View className="gap-3.5">
+                <View
+                  className="items-center py-4 bg-surface-700/60 rounded-[18px] border border-surface-600/50 gap-1"
+                  style={{ borderCurve: "continuous" }}
                 >
-                  <MaterialCommunityIcons
-                    name="close"
-                    size={16}
-                    color={colors.text.secondary}
-                  />
-                </Pressable>
-              </View>
-
-              {!isEditing ? (
-                <View className="gap-3">
-                  <View className="items-center py-2 bg-surface-900 rounded-2xl border border-surface-600/60">
-                    <Typography variant="caption" muted>
-                      {isGoalSavingsTx(selectedTx)
+                  <Badge
+                    size="xs"
+                    variant={
+                      isGoalSavingsTx(selectedTx)
+                        ? "primary"
+                        : selectedTx.type === "income"
+                          ? "success"
+                          : selectedTx.type === "transfer"
+                            ? "info"
+                            : "danger"
+                    }
+                    label={
+                      isGoalSavingsTx(selectedTx)
                         ? isGoalWithdrawalTx(selectedTx)
-                          ? "Retiro de Meta de Ahorro"
+                          ? "Retiro de Meta"
                           : "Ahorro en Meta"
                         : selectedTx.type === "income"
                           ? "Ingreso"
                           : selectedTx.type === "transfer"
                             ? "Transferencia"
-                            : "Gasto"}
-                    </Typography>
-                    <Typography
-                      className={`text-2xl font-bold mt-1 ${
-                        isGoalSavingsTx(selectedTx)
-                          ? "text-primary-600"
-                          : selectedTx.type === "income"
-                            ? "text-success-500"
-                            : selectedTx.type === "transfer"
-                              ? "text-text-primary"
-                              : "text-danger-500"
-                      }`}
-                    >
-                      {isGoalSavingsTx(selectedTx)
-                        ? "+"
+                            : "Gasto"
+                    }
+                  />
+                  <Typography
+                    variant="hero"
+                    className={`mt-1 ${
+                      isGoalSavingsTx(selectedTx)
+                        ? "text-primary-600"
                         : selectedTx.type === "income"
-                          ? "+"
+                          ? "text-success-600"
                           : selectedTx.type === "transfer"
-                            ? ""
-                            : "-"}
-                      {formatCurrency(selectedTx.amount, selectedTx.currency)}
-                    </Typography>
-                  </View>
-
-                  <View className="bg-surface-900 p-3.5 rounded-2xl border border-surface-600/60 gap-2.5">
-                    <View className="flex-row justify-between">
-                      <Typography variant="caption" muted>
-                        Concepto
-                      </Typography>
-                      <Typography
-                        numberOfLines={1}
-                        className="text-xs font-bold text-text-primary flex-1 text-right ml-3"
-                      >
-                        {selectedTx.description}
-                      </Typography>
-                    </View>
-
-                    {selectedTx.goalId && goalMap[selectedTx.goalId] ? (
-                      <View className="flex-row justify-between">
-                        <Typography variant="caption" muted>
-                          Meta de ahorro
-                        </Typography>
-                        <Typography className="text-xs font-bold text-primary-600">
-                          🎯 {goalMap[selectedTx.goalId].name}
-                        </Typography>
-                      </View>
-                    ) : null}
-
-                    {selectedTx.note ? (
-                      <View className="flex-row justify-between">
-                        <Typography variant="caption" muted>
-                          Nota
-                        </Typography>
-                        <Typography className="text-xs text-text-primary flex-1 text-right ml-3">
-                          {selectedTx.note}
-                        </Typography>
-                      </View>
-                    ) : null}
-
-                    {selectedTx.accountId !== "direct-goal" && (
-                      <View className="flex-row justify-between">
-                        <Typography variant="caption" muted>
-                          Cuenta
-                        </Typography>
-                        <Typography className="text-xs font-semibold text-text-primary">
-                          {accountMap[selectedTx.accountId]?.name ?? "Cuenta"}
-                        </Typography>
-                      </View>
-                    )}
-
-                    <View className="flex-row justify-between">
-                      <Typography variant="caption" muted>
-                        Categoría
-                      </Typography>
-                      <Typography className="text-xs font-semibold text-text-primary">
-                        {selectedTx.categoryNameSnapshot ??
-                          categoryMap[selectedTx.categoryId]?.name ??
-                          "General"}
-                      </Typography>
-                    </View>
-
-                    <View className="flex-row justify-between">
-                      <Typography variant="caption" muted>
-                        Fecha
-                      </Typography>
-                      <Typography className="text-xs text-text-primary">
-                        {formatDate(selectedTx.date)}
-                      </Typography>
-                    </View>
-
-                    {selectedTx.authorName ? (
-                      <View className="flex-row justify-between">
-                        <Typography variant="caption" muted>
-                          Registrado por
-                        </Typography>
-                        <Typography className="text-xs text-text-primary">
-                          👤 {selectedTx.authorName}
-                        </Typography>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  {selectedTx.goalId ? (
-                    <Pressable
-                      onPress={() => {
-                        const gId = selectedTx.goalId;
-                        setSelectedTx(null);
-                        router.push(`/goals/${gId}`);
-                      }}
-                      className="bg-surface-900 py-2.5 px-3 rounded-2xl border border-surface-600/60 flex-row items-center justify-center gap-1.5 active:opacity-80"
-                    >
-                      <MaterialCommunityIcons
-                        name="piggy-bank-outline"
-                        size={16}
-                        color={colors.primary[600]}
-                      />
-                      <Typography className="text-xs font-semibold text-primary-600">
-                        Ir al detalle de la meta
-                      </Typography>
-                    </Pressable>
-                  ) : selectedTx.accountId &&
-                    selectedTx.accountId !== "direct-goal" ? (
-                    <Pressable
-                      onPress={() => {
-                        const accId = selectedTx.accountId;
-                        setSelectedTx(null);
-                        router.push(`/accounts/${accId}`);
-                      }}
-                      className="bg-surface-900 py-2.5 px-3 rounded-2xl border border-surface-600/60 flex-row items-center justify-center gap-1.5 active:opacity-80"
-                    >
-                      <MaterialCommunityIcons
-                        name="wallet-outline"
-                        size={16}
-                        color={colors.primary[600]}
-                      />
-                      <Typography className="text-xs font-semibold text-primary-600">
-                        Ir al detalle de la cuenta
-                      </Typography>
-                    </Pressable>
-                  ) : null}
-
-                  {/* Etiquetas, comprobante e historial de modificaciones */}
-                  {selectedTx.tags && selectedTx.tags.length > 0 && (
-                    <View className="flex-row flex-wrap gap-1.5">
-                      {selectedTx.tags.map((tg) => (
-                        <View
-                          key={tg}
-                          className="px-2.5 py-0.5 rounded-full bg-primary-600/15"
-                        >
-                          <Typography className="text-[11px] font-semibold text-primary-500">
-                            #{tg}
-                          </Typography>
-                        </View>
-                      ))}
-                    </View>
-                  )}
-
-                  {selectedTx.receiptUri && (
-                    <View className="flex-row items-center gap-2 bg-surface-900 px-3 py-2 rounded-xl border border-surface-600/50">
-                      <MaterialCommunityIcons
-                        name="paperclip"
-                        size={15}
-                        color={colors.success[500]}
-                      />
-                      <Typography
-                        variant="caption"
-                        className="text-xs text-text-primary flex-1"
-                        numberOfLines={1}
-                      >
-                        Comprobante adjunto
-                      </Typography>
-                    </View>
-                  )}
-
-                  {selectedTx.editHistory && selectedTx.editHistory.length > 0 && (
-                    <View className="bg-surface-900 p-3 rounded-2xl border border-surface-600/50 gap-1">
-                      <Typography
-                        variant="caption"
-                        muted
-                        className="text-[10px] font-bold uppercase"
-                      >
-                        Historial de cambios ({selectedTx.editHistory.length})
-                      </Typography>
-                      {selectedTx.editHistory.slice(0, 3).map((entry, idx) => (
-                        <Typography
-                          key={`${entry.editedAt}-${idx}`}
-                          variant="caption"
-                          muted
-                          className="text-[11px]"
-                        >
-                          • {entry.editorName}: {entry.summary}
-                        </Typography>
-                      ))}
-                    </View>
-                  )}
-
-                  <View className="flex-row gap-2 pt-1">
-                    <Button
-                      title="Editar"
-                      variant="secondary"
-                      className="flex-1"
-                      onPress={() => setIsEditing(true)}
-                    />
-                    <Button
-                      title="Duplicar"
-                      variant="secondary"
-                      className="flex-1"
-                      loading={createTxMutation.isPending}
-                      onPress={() => {
-                        const todayIso = new Date().toISOString().slice(0, 10);
-                        createTxMutation.mutate(
-                          {
-                            accountId: selectedTx.accountId,
-                            categoryId: selectedTx.categoryId,
-                            type: selectedTx.type,
-                            amount: selectedTx.amount,
-                            amountCents: selectedTx.amountCents,
-                            currency: selectedTx.currency,
-                            description: selectedTx.description,
-                            note: selectedTx.note,
-                            date: todayIso,
-                            toAccountId: selectedTx.toAccountId,
-                            toAmount: selectedTx.toAmount,
-                            goalId: selectedTx.goalId,
-                            tags: selectedTx.tags,
-                          },
-                          {
-                            onSuccess: () => setSelectedTx(null),
-                          },
-                        );
-                      }}
-                    />
-                    <Button
-                      title="Eliminar"
-                      variant="danger"
-                      className="flex-1"
-                      onPress={() => setShowDeleteConfirm(true)}
-                    />
-                  </View>
+                            ? "text-text-primary"
+                            : "text-danger-500"
+                    }`}
+                  >
+                    {isGoalSavingsTx(selectedTx)
+                      ? "+"
+                      : selectedTx.type === "income"
+                        ? "+"
+                        : selectedTx.type === "transfer"
+                          ? ""
+                          : "-"}
+                    {formatCurrency(selectedTx.amount, selectedTx.currency)}
+                  </Typography>
                 </View>
-              ) : (
-                <View className="gap-3">
-                  <View className="gap-1">
-                    <Typography variant="label" className="text-xs">
+
+                <Card variant="subtle" padding="sm" className="gap-2.5">
+                  <View className="flex-row justify-between gap-3">
+                    <Typography variant="caption" muted>
                       Concepto
                     </Typography>
-                    <TextInput
-                      value={editDesc}
-                      onChangeText={setEditDesc}
-                      style={{ minWidth: 0 }}
-                      className="bg-surface-900 p-3 rounded-2xl border border-surface-600 text-text-primary text-sm"
-                      placeholderTextColor={colors.text.muted}
-                    />
-                  </View>
-
-                  <View className="gap-1">
-                    <Typography variant="label" className="text-xs">
-                      Importe ({selectedTx.currency})
+                    <Typography
+                      numberOfLines={1}
+                      className="text-xs font-semibold text-text-primary flex-1 text-right"
+                    >
+                      {selectedTx.description}
                     </Typography>
-                    <TextInput
-                      value={editAmountStr}
-                      onChangeText={(txt) =>
-                        setEditAmountStr(formatMoneyInput(txt))
-                      }
-                      keyboardType="decimal-pad"
-                      style={{ minWidth: 0, fontFamily: "Inter_700Bold" }}
-                      className="bg-surface-900 p-3 rounded-2xl border border-surface-600 text-text-primary text-lg font-bold"
-                      placeholderTextColor={colors.text.muted}
-                    />
                   </View>
 
-                  <View className="gap-1">
-                    <Typography variant="label" className="text-xs">
-                      Nota (opcional)
+                  {selectedTx.goalId && goalMap[selectedTx.goalId] ? (
+                    <View className="flex-row justify-between items-center">
+                      <Typography variant="caption" muted>
+                        Meta de ahorro
+                      </Typography>
+                      <View className="flex-row items-center gap-1">
+                        <MaterialCommunityIcons
+                          name="piggy-bank-outline"
+                          size={14}
+                          color={colors.primary[600]}
+                        />
+                        <Typography className="text-xs font-semibold text-primary-600">
+                          {goalMap[selectedTx.goalId].name}
+                        </Typography>
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {selectedTx.note ? (
+                    <View className="flex-row justify-between gap-3">
+                      <Typography variant="caption" muted>
+                        Nota
+                      </Typography>
+                      <Typography className="text-xs text-text-primary flex-1 text-right">
+                        {selectedTx.note}
+                      </Typography>
+                    </View>
+                  ) : null}
+
+                  {selectedTx.accountId !== "direct-goal" && (
+                    <View className="flex-row justify-between">
+                      <Typography variant="caption" muted>
+                        Cuenta
+                      </Typography>
+                      <Typography className="text-xs font-semibold text-text-primary">
+                        {accountMap[selectedTx.accountId]?.name ?? "Cuenta"}
+                      </Typography>
+                    </View>
+                  )}
+
+                  <View className="flex-row justify-between">
+                    <Typography variant="caption" muted>
+                      Categoría
                     </Typography>
-                    <TextInput
-                      value={editNote}
-                      onChangeText={setEditNote}
-                      style={{ minWidth: 0 }}
-                      className="bg-surface-900 p-3 rounded-2xl border border-surface-600 text-text-primary text-sm"
-                      placeholderTextColor={colors.text.muted}
-                    />
+                    <Typography className="text-xs font-semibold text-text-primary">
+                      {selectedTx.categoryNameSnapshot ??
+                        categoryMap[selectedTx.categoryId]?.name ??
+                        "General"}
+                    </Typography>
                   </View>
 
-                  <View className="flex-row gap-2.5 pt-2">
-                    <Button
-                      title="Cancelar"
-                      variant="secondary"
-                      className="flex-1"
-                      onPress={() => setIsEditing(false)}
-                    />
-                    <Button
-                      title="Guardar"
-                      className="flex-1"
-                      onPress={handleSaveEdit}
-                      loading={updateTxMutation.isPending}
-                    />
+                  <View className="flex-row justify-between">
+                    <Typography variant="caption" muted>
+                      Fecha
+                    </Typography>
+                    <Typography className="text-xs text-text-primary">
+                      {formatDate(selectedTx.date)}
+                    </Typography>
                   </View>
+
+                  {selectedTx.authorName ? (
+                    <View className="flex-row justify-between items-center">
+                      <Typography variant="caption" muted>
+                        Registrado por
+                      </Typography>
+                      <View className="flex-row items-center gap-1">
+                        <MaterialCommunityIcons
+                          name="account-outline"
+                          size={13}
+                          color={colors.text.secondary}
+                        />
+                        <Typography className="text-xs text-text-primary">
+                          {selectedTx.authorName}
+                        </Typography>
+                      </View>
+                    </View>
+                  ) : null}
+                </Card>
+
+                {selectedTx.goalId ? (
+                  <PressableScale
+                    onPress={() => {
+                      const gId = selectedTx.goalId;
+                      setSelectedTx(null);
+                      router.push(`/goals/${gId}`);
+                    }}
+                    haptic="selection"
+                    className="bg-surface-700/70 py-2.5 px-3 rounded-[14px] flex-row items-center justify-center gap-1.5"
+                  >
+                    <MaterialCommunityIcons
+                      name="piggy-bank-outline"
+                      size={16}
+                      color={colors.primary[600]}
+                    />
+                    <Typography className="text-xs font-semibold text-primary-600">
+                      Ir al detalle de la meta
+                    </Typography>
+                  </PressableScale>
+                ) : selectedTx.accountId &&
+                  selectedTx.accountId !== "direct-goal" ? (
+                  <PressableScale
+                    onPress={() => {
+                      const accId = selectedTx.accountId;
+                      setSelectedTx(null);
+                      router.push(`/accounts/${accId}`);
+                    }}
+                    haptic="selection"
+                    className="bg-surface-700/70 py-2.5 px-3 rounded-[14px] flex-row items-center justify-center gap-1.5"
+                  >
+                    <MaterialCommunityIcons
+                      name="wallet-outline"
+                      size={16}
+                      color={colors.primary[600]}
+                    />
+                    <Typography className="text-xs font-semibold text-primary-600">
+                      Ir al detalle de la cuenta
+                    </Typography>
+                  </PressableScale>
+                ) : null}
+
+                {selectedTx.tags && selectedTx.tags.length > 0 && (
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {selectedTx.tags.map((tg) => (
+                      <Badge key={tg} size="xs" variant="primary" label={`#${tg}`} />
+                    ))}
+                  </View>
+                )}
+
+                {selectedTx.receiptUri && (
+                  <View className="flex-row items-center gap-2 bg-surface-700/60 px-3 py-2 rounded-[12px]">
+                    <MaterialCommunityIcons
+                      name="paperclip"
+                      size={15}
+                      color={colors.success[500]}
+                    />
+                    <Typography
+                      variant="caption"
+                      className="text-xs text-text-primary flex-1"
+                      numberOfLines={1}
+                    >
+                      Comprobante adjunto
+                    </Typography>
+                  </View>
+                )}
+
+                {selectedTx.editHistory && selectedTx.editHistory.length > 0 && (
+                  <Card variant="subtle" padding="sm" className="gap-1">
+                    <Typography variant="label" muted className="text-[10px]">
+                      Historial de cambios ({selectedTx.editHistory.length})
+                    </Typography>
+                    {selectedTx.editHistory.slice(0, 3).map((entry, idx) => (
+                      <Typography
+                        key={`${entry.editedAt}-${idx}`}
+                        variant="caption"
+                        muted
+                        className="text-[11px]"
+                      >
+                        • {entry.editorName}: {entry.summary}
+                      </Typography>
+                    ))}
+                  </Card>
+                )}
+
+                <View className="flex-row gap-2 pt-1">
+                  <Button
+                    title="Editar"
+                    variant="secondary"
+                    size="sm"
+                    className="flex-1"
+                    onPress={() => {
+                      hapticSelection();
+                      setIsEditing(true);
+                    }}
+                  />
+                  <Button
+                    title="Duplicar"
+                    variant="secondary"
+                    size="sm"
+                    className="flex-1"
+                    loading={createTxMutation.isPending}
+                    onPress={() => {
+                      const todayIso = new Date().toISOString().slice(0, 10);
+                      createTxMutation.mutate(
+                        {
+                          accountId: selectedTx.accountId,
+                          categoryId: selectedTx.categoryId,
+                          type: selectedTx.type,
+                          amount: selectedTx.amount,
+                          amountCents: selectedTx.amountCents,
+                          currency: selectedTx.currency,
+                          description: selectedTx.description,
+                          note: selectedTx.note,
+                          date: todayIso,
+                          toAccountId: selectedTx.toAccountId,
+                          toAmount: selectedTx.toAmount,
+                          goalId: selectedTx.goalId,
+                          tags: selectedTx.tags,
+                        },
+                        {
+                          onSuccess: () => {
+                            setSelectedTx(null);
+                            showToast({
+                              type: "success",
+                              title: "Movimiento duplicado",
+                            });
+                          },
+                        },
+                      );
+                    }}
+                  />
+                  <Button
+                    title="Eliminar"
+                    variant="danger"
+                    size="sm"
+                    className="flex-1"
+                    onPress={() => setShowDeleteConfirm(true)}
+                  />
                 </View>
-              )}
-            </View>
-          )}
-        </View>
-      </Modal>
+              </View>
+            ) : (
+              <View className="gap-3">
+                <View className="gap-1.5">
+                  <Typography variant="label" muted>
+                    Concepto
+                  </Typography>
+                  <TextInput
+                    value={editDesc}
+                    onChangeText={setEditDesc}
+                    style={{ minWidth: 0 }}
+                    className="bg-surface-700/80 px-3.5 py-3 rounded-[14px] border border-surface-600/60 text-text-primary text-sm"
+                    placeholderTextColor={colors.text.muted}
+                  />
+                </View>
+
+                <View className="gap-1.5">
+                  <Typography variant="label" muted>
+                    Importe ({selectedTx.currency})
+                  </Typography>
+                  <TextInput
+                    value={editAmountStr}
+                    onChangeText={(txt) =>
+                      setEditAmountStr(formatMoneyInput(txt))
+                    }
+                    keyboardType="decimal-pad"
+                    style={{ minWidth: 0, fontFamily: "Inter_700Bold" }}
+                    className="bg-surface-700/80 px-3.5 py-3 rounded-[14px] border border-surface-600/60 text-text-primary text-xl font-bold"
+                    placeholderTextColor={colors.text.muted}
+                  />
+                </View>
+
+                <View className="gap-1.5">
+                  <Typography variant="label" muted>
+                    Nota (opcional)
+                  </Typography>
+                  <TextInput
+                    value={editNote}
+                    onChangeText={setEditNote}
+                    style={{ minWidth: 0 }}
+                    className="bg-surface-700/80 px-3.5 py-3 rounded-[14px] border border-surface-600/60 text-text-primary text-sm"
+                    placeholderTextColor={colors.text.muted}
+                  />
+                </View>
+
+                <View className="flex-row gap-2.5 pt-2">
+                  <Button
+                    title="Cancelar"
+                    variant="secondary"
+                    className="flex-1"
+                    onPress={() => setIsEditing(false)}
+                  />
+                  <Button
+                    title="Guardar"
+                    className="flex-1"
+                    onPress={handleSaveEdit}
+                    loading={updateTxMutation.isPending}
+                  />
+                </View>
+              </View>
+            )}
+          </View>
+        )}
+      </SheetModal>
 
       {/* Confirmación de eliminación */}
       <ConfirmModal

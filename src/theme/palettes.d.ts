@@ -32,6 +32,7 @@ export type ThemeColors = {
   success: Record<50 | 400 | 500 | 600, string>;
   danger: Record<50 | 400 | 500 | 600, string>;
   warning: Record<50 | 400 | 500 | 600, string>;
+  info: Record<50 | 400 | 500 | 600, string>;
   surface: SurfaceScale;
   text: { primary: string; secondary: string; muted: string };
   accent: {

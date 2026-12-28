@@ -1,6 +1,12 @@
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Card, Typography } from "@/components/ui";
+import {
+  AnimatedProgressBar,
+  Badge,
+  Card,
+  PressableScale,
+  Typography,
+} from "@/components/ui";
 import { useThemeStore } from "@/store/theme.store";
 import type { IconName, SavingsGoal } from "@/types";
 import { formatCurrency, parseSafeDate } from "@/utils/formatters";
@@ -16,84 +22,106 @@ export function GoalCard({ goal, onPress }: GoalCardProps) {
     privacyMode
       ? `${goal.currency} ••••••`
       : formatCurrency(val, goal.currency);
+
   const progress =
     goal.targetAmount > 0
       ? Math.min(Math.max((goal.currentAmount / goal.targetAmount) * 100, 0), 100)
       : 0;
+  const remaining = Math.max(0, goal.targetAmount - goal.currentAmount);
+  const isCompleted = progress >= 100;
 
   return (
-    <Pressable onPress={onPress} className="active:scale-95">
-      <Card className="gap-3">
+    <PressableScale onPress={onPress} haptic="light" scaleTo={0.98}>
+      <Card padding="md" className="gap-3">
         {/* Header */}
         <View className="flex-row items-center gap-3">
           <View
-            className="w-10 h-10 rounded-xl items-center justify-center"
-            style={{ backgroundColor: goal.color + "22" }}
+            className="w-11 h-11 rounded-[14px] items-center justify-center shrink-0"
+            style={{
+              backgroundColor: `${goal.color}1C`,
+              borderCurve: "continuous",
+            }}
           >
             <MaterialCommunityIcons
               name={(goal.icon as IconName) || "piggy-bank"}
-              size={20}
+              size={21}
               color={goal.color}
             />
           </View>
+
           <View className="flex-1 min-w-0">
-            <View className="flex-row items-center gap-2">
+            <View className="flex-row items-center gap-1.5">
               <Typography variant="h3" className="shrink" numberOfLines={1}>
                 {goal.name}
               </Typography>
               {goal.isShared && (
-                <View className="flex-row items-center gap-1 px-2 py-0.5 rounded-full bg-primary-500/15 shrink-0">
-                  <MaterialCommunityIcons
-                    name="account-multiple"
-                    size={12}
-                    color="#e23d28"
-                  />
-                  <Typography
-                    variant="caption"
-                    className="text-[10px] font-bold text-primary-500"
-                  >
-                    Compartida
-                    {goal.members && goal.members.length > 1
-                      ? ` (${goal.members.length})`
-                      : ""}
-                  </Typography>
-                </View>
+                <Badge
+                  size="xs"
+                  variant="primary"
+                  icon="account-multiple"
+                  label={
+                    goal.members && goal.members.length > 1
+                      ? `${goal.members.length}`
+                      : "Compartida"
+                  }
+                />
               )}
             </View>
-            {goal.deadline && (
-              <Typography variant="caption">
-                {parseSafeDate(goal.deadline).toLocaleDateString("es-AR", {
-                  month: "short",
-                  year:  "numeric",
-                })}
+            <View className="flex-row items-center gap-1.5 mt-0.5">
+              {goal.deadline ? (
+                <Typography variant="caption" muted>
+                  Objetivo{" "}
+                  {parseSafeDate(goal.deadline).toLocaleDateString("es-AR", {
+                    month: "short",
+                    year: "numeric",
+                  })}
+                </Typography>
+              ) : (
+                <Typography variant="caption" muted>
+                  Meta de ahorro · {goal.currency}
+                </Typography>
+              )}
+            </View>
+          </View>
+
+          <View className="items-end shrink-0">
+            {isCompleted ? (
+              <Badge size="sm" variant="success" icon="check" label="100%" />
+            ) : (
+              <Typography
+                variant="numeric"
+                className="text-[16px]"
+                style={{ color: goal.color }}
+              >
+                {Math.round(progress)}%
               </Typography>
             )}
           </View>
-          <View className="items-end shrink-0">
-            <Typography variant="h3" style={{ color: goal.color }}>
-              {Math.round(progress)}%
+        </View>
+
+        {/* Barra de progreso animada */}
+        <AnimatedProgressBar progress={progress} color={goal.color} height={7} />
+
+        {/* Montos */}
+        <View className="flex-row items-center justify-between gap-2">
+          <View>
+            <Typography variant="numeric" className="text-[13px]">
+              {fmt(goal.currentAmount)}
+            </Typography>
+            <Typography variant="caption" muted className="text-[11px]">
+              ahorrados
+            </Typography>
+          </View>
+          <View className="items-end">
+            <Typography variant="caption" muted className="text-[11px]">
+              {isCompleted ? "Objetivo alcanzado" : `Faltan ${fmt(remaining)}`}
+            </Typography>
+            <Typography variant="caption" className="text-[11px] font-semibold">
+              Meta: {fmt(goal.targetAmount)}
             </Typography>
           </View>
         </View>
-
-        {/* Progress bar */}
-        <View className="h-2 bg-surface-600 rounded-full overflow-hidden">
-          <View
-            className="h-full rounded-full"
-            style={{ width: `${progress}%`, backgroundColor: goal.color }}
-          />
-        </View>
-
-        {/* Amounts */}
-        <View className="flex-row flex-wrap justify-between gap-x-2 gap-y-1">
-          <Typography variant="caption" numberOfLines={1}>
-            {fmt(goal.currentAmount)} ahorrados
-          </Typography>
-          <Typography variant="caption" numberOfLines={1}>
-            Meta: {fmt(goal.targetAmount)}
-          </Typography>
-        </View>
       </Card>
-    </Pressable>
+    </PressableScale>
   );
 }

@@ -18,6 +18,7 @@ import {
   Typography,
 } from "@/components/ui";
 import { useCreateAccount } from "@/hooks/useAccounts";
+import { showToast } from "@/store/toast.store";
 import type { AccountType, Currency } from "@/types";
 import { accountColors } from "@/theme/palettes";
 import { useAppTheme } from "@/theme/useAppTheme";
@@ -99,7 +100,13 @@ export default function NewAccountScreen() {
         dueDay: isNaN(parsedDueDay as number) ? undefined : parsedDueDay,
       },
       {
-        onSuccess: () => router.back(),
+        onSuccess: () => {
+          showToast({ type: "success", title: "Cuenta creada" });
+          router.back();
+        },
+        onError: () => {
+          showToast({ type: "error", title: "No se pudo crear la cuenta" });
+        },
       },
     );
   };

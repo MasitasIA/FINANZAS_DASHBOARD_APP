@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
-import { Modal, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Typography } from "./Typography";
+import { SheetModal } from "./SheetModal";
+import { hapticSelection } from "@/lib/haptics";
 import { useAppTheme } from "@/theme/useAppTheme";
 import { getLocalDateString } from "@/utils/formatters";
 
@@ -124,11 +126,13 @@ export function DatePickerInput({
   };
 
   const handleSelectDay = (day: number) => {
+    hapticSelection();
     onChange(toYMD(viewYear, viewMonth, day));
     setOpen(false);
   };
 
   const handleSelectToday = () => {
+    hapticSelection();
     onChange(getLocalDateString());
     setOpen(false);
   };
@@ -203,38 +207,16 @@ export function DatePickerInput({
         )}
       </Pressable>
 
-      <Modal
+      <SheetModal
         visible={open}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => setOpen(false)}
+        onClose={() => setOpen(false)}
+        title={title}
+        presentation="dialog"
+        scrollable={false}
       >
-        <Pressable
-          onPress={() => setOpen(false)}
-          className="flex-1 bg-black/60 items-center justify-center px-5"
-        >
-          <Pressable
-            onPress={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-surface-800 rounded-3xl p-5 border border-surface-600/80 shadow-xl gap-4"
-          >
-            {/* Header del modal */}
-            <View className="flex-row items-center justify-between">
-              <Typography variant="h3">{title}</Typography>
-              <Pressable
-                onPress={() => setOpen(false)}
-                className="w-8 h-8 rounded-full bg-surface-700 items-center justify-center active:bg-surface-600"
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={16}
-                  color={colors.text.secondary}
-                />
-              </Pressable>
-            </View>
-
-            {/* Navegación Mes / Año */}
-            <View className="flex-row items-center justify-between bg-surface-700/60 px-2 py-1.5 rounded-2xl">
+        <View className="gap-4">
+          {/* Navegación Mes / Año */}
+          <View className="flex-row items-center justify-between bg-surface-700/70 px-2 py-1.5 rounded-[14px]">
               <Pressable
                 onPress={
                   showMonthYearPicker
@@ -422,9 +404,8 @@ export function DatePickerInput({
                 </Typography>
               </Pressable>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </View>
+        </SheetModal>
     </>
   );
 }

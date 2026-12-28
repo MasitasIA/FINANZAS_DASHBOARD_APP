@@ -12,7 +12,14 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
-import { Button, Card, DatePickerInput, Typography } from "@/components/ui";
+import {
+  Button,
+  Card,
+  DatePickerInput,
+  SegmentedControl,
+  Typography,
+} from "@/components/ui";
+import { showToast } from "@/store/toast.store";
 import { useCreateTransaction } from "@/hooks/useTransactions";
 import { useCreateInstallment } from "@/hooks/useInstallments";
 import { useAccounts } from "@/hooks/useAccounts";
@@ -219,7 +226,19 @@ export default function NewTransactionScreen() {
           categoryId: selectedCat.id,
         },
         {
-          onSuccess: () => router.back(),
+          onSuccess: () => {
+            showToast({
+              type: "success",
+              title: "Compra en cuotas registrada",
+            });
+            router.back();
+          },
+          onError: () => {
+            showToast({
+              type: "error",
+              title: "No se pudo registrar la cuota",
+            });
+          },
         },
       );
       return;
@@ -243,7 +262,24 @@ export default function NewTransactionScreen() {
         receiptUri: receiptUri ?? undefined,
       },
       {
-        onSuccess: () => router.back(),
+        onSuccess: () => {
+          showToast({
+            type: "success",
+            title:
+              type === "income"
+                ? "Ingreso registrado"
+                : type === "transfer"
+                  ? "Transferencia registrada"
+                  : "Gasto registrado",
+          });
+          router.back();
+        },
+        onError: () => {
+          showToast({
+            type: "error",
+            title: "No se pudo guardar el movimiento",
+          });
+        },
       },
     );
   };
@@ -260,31 +296,19 @@ export default function NewTransactionScreen() {
           keyboardShouldPersistTaps="handled"
         >
           {/* ── Tipo ─────────────────────────────────────────── */}
-          <View className="flex-row gap-2">
-            {(["expense", "income", "transfer"] as TransactionType[]).map(
-              (t) => (
-                <Pressable
-                  key={t}
-                  onPress={() => handleTypeChange(t)}
-                  className={`flex-1 py-2.5 rounded-2xl items-center ${
-                    type === t ? "bg-primary-600" : "bg-surface-700"
-                  }`}
-                >
-                  <Typography
-                    className={`font-medium capitalize ${
-                      type === t ? "text-white" : "text-text-secondary"
-                    }`}
-                  >
-                    {t === "expense"
-                      ? "Gasto"
-                      : t === "income"
-                        ? "Ingreso"
-                        : "Transfer."}
-                  </Typography>
-                </Pressable>
-              ),
-            )}
-          </View>
+          <SegmentedControl
+            value={type}
+            onChange={handleTypeChange}
+            options={[
+              { value: "expense", label: "Gasto", icon: "arrow-top-right" },
+              { value: "income", label: "Ingreso", icon: "arrow-bottom-left" },
+              {
+                value: "transfer",
+                label: "Transferir",
+                icon: "swap-horizontal",
+              },
+            ]}
+          />
 
           {/* ── Importe ─────────────────────────────────────── */}
           <Card>
