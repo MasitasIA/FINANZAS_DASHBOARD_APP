@@ -35,3 +35,4 @@ export { OfflineBanner } from "./OfflineBanner";
 export { ConfirmModal } from "./ConfirmModal";
 export { DatePickerInput } from "./DatePickerInput";
 export { LoadingState, ErrorState, EmptyState } from "./StateViews";
+export { AppErrorBoundary } from "./AppErrorBoundary";

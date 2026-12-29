@@ -568,3 +568,24 @@ BEGIN
     AND  NEW.goal_id IS NOT NULL;
 END;
 
+-- ── Registro de errores de la app por usuario, fecha y pantalla ──────────────
+CREATE TABLE IF NOT EXISTS app_error_logs (
+  id             TEXT    PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  user_id        TEXT    NOT NULL,
+  user_email     TEXT,
+  screen_name    TEXT    NOT NULL,
+  error_message  TEXT    NOT NULL,
+  error_stack    TEXT,
+  severity       TEXT    NOT NULL DEFAULT 'error' CHECK (severity IN ('error','warning','fatal')),
+  platform       TEXT    NOT NULL DEFAULT 'unknown',
+  app_version    TEXT,
+  metadata       TEXT,
+  resolved       INTEGER NOT NULL DEFAULT 0,
+  resolved_at    TEXT,
+  occurred_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_error_logs_user   ON app_error_logs(user_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_error_logs_screen ON app_error_logs(screen_name, occurred_at DESC);
+

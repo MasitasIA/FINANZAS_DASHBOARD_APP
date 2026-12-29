@@ -3,7 +3,12 @@ import { useAppTheme } from "@/theme/useAppTheme";
 import { ThemeProvider, ThemeSync } from "@/theme/ThemeProvider";
 import { useThemeStore } from "@/store/theme.store";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  MutationCache,
+  QueryCache,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   Inter_400Regular,
   Inter_500Medium,
@@ -12,7 +17,7 @@ import {
   useFonts,
 } from "@expo-google-fonts/inter";
 import { NavigationBar } from "expo-navigation-bar";
-import { Stack, router, useSegments } from "expo-router";
+import { Stack, router, usePathname, useSegments } from "expo-router";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
@@ -30,12 +35,40 @@ import {
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { RecurringAutoProcessor } from "@/components/recurring/RecurringAutoProcessor";
-import { OfflineBanner, ToastHost, Typography } from "@/components/ui";
+import { NotificationAutoProcessor } from "@/components/automation/NotificationAutoProcessor";
+import {
+  AppErrorBoundary,
+  OfflineBanner,
+  ToastHost,
+  Typography,
+} from "@/components/ui";
 import { auth, isFirebaseConfigured } from "@/lib/firebase";
+import {
+  logAppError,
+  setCurrentErrorScreen,
+} from "@/services/error-logs.service";
 
 SplashScreen.preventAutoHideAsync();
 
 const queryClient = new QueryClient({
+  queryCache: new QueryCache({
+    onError: (err, query) => {
+      void logAppError({
+        error: err,
+        severity: "error",
+        metadata: { source: "query", queryKey: String(query.queryKey) },
+      });
+    },
+  }),
+  mutationCache: new MutationCache({
+    onError: (err) => {
+      void logAppError({
+        error: err,
+        severity: "error",
+        metadata: { source: "mutation" },
+      });
+    },
+  }),
   defaultOptions: {
     queries: {
       retry: 2,
@@ -57,8 +90,62 @@ export default function RootLayout() {
   const [updateReady, setUpdateReady] = useState(false);
   const lastUidRef = useRef<string | null>(null);
   const segments = useSegments();
+  const pathname = usePathname();
   const { colors, isDark } = useAppTheme();
   const themeHydrated = useThemeStore((s) => s.hydrated);
+
+  // Actualizar nombre de pantalla actual para el registro automático de errores
+  useEffect(() => {
+    setCurrentErrorScreen(pathname);
+  }, [pathname]);
+
+  // Capturar errores globales no controlados (Web y React Native)
+  useEffect(() => {
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      const onWinError = (event: ErrorEvent) => {
+        void logAppError({
+          error: event.error || event.message,
+          severity: "fatal",
+          metadata: { source: "window.onerror" },
+        });
+      };
+      const onRejection = (event: PromiseRejectionEvent) => {
+        void logAppError({
+          error: event.reason,
+          severity: "error",
+          metadata: { source: "unhandledrejection" },
+        });
+      };
+      window.addEventListener("error", onWinError);
+      window.addEventListener("unhandledrejection", onRejection);
+      return () => {
+        window.removeEventListener("error", onWinError);
+        window.removeEventListener("unhandledrejection", onRejection);
+      };
+    }
+
+    const globalAny = globalThis as any;
+    const errorUtils = globalAny?.ErrorUtils;
+    if (errorUtils?.getGlobalHandler && errorUtils?.setGlobalHandler) {
+      const prevHandler = errorUtils.getGlobalHandler();
+      errorUtils.setGlobalHandler((err: unknown, isFatal?: boolean) => {
+        void logAppError({
+          error: err,
+          severity: isFatal ? "fatal" : "error",
+          metadata: { source: "ErrorUtils", isFatal: Boolean(isFatal) },
+        });
+        if (typeof prevHandler === "function") {
+          prevHandler(err, isFatal);
+        }
+      });
+      return () => {
+        if (typeof prevHandler === "function") {
+          errorUtils.setGlobalHandler(prevHandler);
+        }
+      };
+    }
+    return undefined;
+  }, []);
 
   useEffect(() => {
     if (loaded && themeHydrated) SplashScreen.hideAsync();
@@ -154,12 +241,16 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <ThemeProvider>
-          <QueryClientProvider client={queryClient}>
+          <AppErrorBoundary>
+            <QueryClientProvider client={queryClient}>
             <ThemeSync enabled={!isFirebaseConfigured || Boolean(user)} />
             <StatusBar style={isDark ? "light" : "dark"} />
             <NavigationBar style={isDark ? "light" : "dark"} />
             <OfflineBanner />
             <RecurringAutoProcessor
+              enabled={!isFirebaseConfigured || Boolean(user)}
+            />
+            <NotificationAutoProcessor
               enabled={!isFirebaseConfigured || Boolean(user)}
             />
             {updateReady && (
@@ -243,9 +334,17 @@ export default function RootLayout() {
                   headerTitle: "Automático",
                 }}
               />
+              <Stack.Screen
+                name="admin/errors"
+                options={{
+                  ...sharedHeaderOptions,
+                  headerTitle: "Panel de errores",
+                }}
+              />
             </Stack>
             <ToastHost />
           </QueryClientProvider>
+          </AppErrorBoundary>
         </ThemeProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

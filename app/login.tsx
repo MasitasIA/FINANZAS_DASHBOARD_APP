@@ -46,7 +46,7 @@ function translateFirebaseError(code?: string): string {
     case "auth/popup-closed-by-user":
       return "Se cerró la ventana de acceso con Google.";
     case "auth/unauthorized-domain":
-      return "Este dominio aún no está autorizado en Firebase Console.";
+      return "No se pudo iniciar sesión con Google en este navegador. Intenta con tu correo y contraseña.";
     default:
       return "No se pudo completar la autenticación. Intenta de nuevo.";
   }
@@ -99,7 +99,7 @@ export default function LoginScreen() {
         try {
           await sendPasswordResetEmail(auth, cleanEmail);
           setInfoMsg(
-            `Te enviamos un enlace a ${cleanEmail}. Crea una contraseña ahí para entrar a tu misma cuenta de Google desde el APK.`,
+            `Te enviamos un enlace a ${cleanEmail}. Crea una contraseña ahí para acceder a tu cuenta desde la aplicación.`,
           );
         } catch (err: any) {
           setErrorMsg(translateFirebaseError(err?.code));

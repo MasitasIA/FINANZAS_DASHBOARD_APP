@@ -39,6 +39,7 @@ import { useRecurringExpenses } from "@/hooks/useRecurringExpenses";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useBudgets, useSetBudget, useDeleteBudget } from "@/hooks/useBudgets";
 import { useCategories } from "@/hooks/useCategories";
+import { useErrorAdminAccess } from "@/hooks/useErrorLogs";
 import { backupService } from "@/services/backup.service";
 import { auth } from "@/lib/firebase";
 import { hapticLight, hapticSelection } from "@/lib/haptics";
@@ -139,6 +140,7 @@ export default function DashboardScreen() {
   );
   const setBudgetMutation = useSetBudget();
   const deleteBudgetMutation = useDeleteBudget();
+  const { isAdmin } = useErrorAdminAccess();
 
   // Modal para agregar o editar presupuesto
   const [showBudgetModal, setShowBudgetModal] = useState(false);
@@ -186,7 +188,6 @@ export default function DashboardScreen() {
     appConfig.expo.name ?? Constants.expoConfig?.name ?? "UNPO: Finanzas";
   const appVersion =
     appConfig.expo.version ?? Constants.expoConfig?.version ?? "1.0.0";
-  const otaShortId = Updates.updateId ? Updates.updateId.slice(0, 7) : null;
 
   async function handleRefresh() {
     setRefreshing(true);
@@ -198,7 +199,7 @@ export default function DashboardScreen() {
   async function handleCheckUpdate() {
     if (!Updates.isEnabled) {
       setUpdateMessage(
-        "Modo desarrollo (las actualizaciones OTA solo funcionan en el APK instalado).",
+        "Ya estás utilizando la versión más reciente disponible.",
       );
       return;
     }
@@ -570,8 +571,8 @@ export default function DashboardScreen() {
         .filter((a) => (a.currency || "ARS") === primaryCurrency && a.type === "credit")
         .map((a) => a.id),
     );
-    if (installmentsData?.data && currAccountIds.size > 0) {
-      const fromPlans = installmentsData.data
+    if (installments.length > 0 && currAccountIds.size > 0) {
+      const fromPlans = installments
         .filter((i) => i.status === "active" && currAccountIds.has(i.accountId))
         .reduce((sum, i) => {
           const rem =
@@ -587,7 +588,7 @@ export default function DashboardScreen() {
       return Math.max(fromPlans, primaryMetrics.futureInstallmentsDebt);
     }
     return primaryMetrics.futureInstallmentsDebt;
-  }, [accounts, installmentsData?.data, primaryCurrency, primaryMetrics.futureInstallmentsDebt]);
+  }, [accounts, installments, primaryCurrency, primaryMetrics.futureInstallmentsDebt]);
 
   const totalFundsBar = Math.max(
     primaryMetrics.available +
@@ -1648,7 +1649,7 @@ export default function DashboardScreen() {
               color={colors.text.muted}
             />
             <Typography variant="caption" muted className="text-[11px]">
-              {appName} v{appVersion} · Sistema y respaldos
+              {appName} v{appVersion} · Acerca de y respaldos
             </Typography>
           </Pressable>
         </ScrollView>
@@ -1665,12 +1666,12 @@ export default function DashboardScreen() {
         totalRecurring={recurringExpenses.length}
       />
 
-      {/* ── Sheet: Sistema, Respaldos y Cuenta ───────────────── */}
+      {/* ── Sheet: Acerca de UNPO, Respaldos y Cuenta ─────────── */}
       <SheetModal
         visible={showInfoModal}
         onClose={() => setShowInfoModal(false)}
         title={appName}
-        subtitle={`Versión ${appVersion}${otaShortId ? ` · OTA #${otaShortId}` : ""}`}
+        subtitle={`Versión ${appVersion}`}
       >
         {loadingStats && !systemStats ? (
           <View className="py-8 items-center justify-center gap-2">
@@ -1704,7 +1705,7 @@ export default function DashboardScreen() {
               <View className="gap-1.5 pt-1 border-t border-surface-600/50">
                 <View className="flex-row items-center justify-between">
                   <Typography variant="caption" muted>
-                    Base de datos (D1)
+                    Almacenamiento en la nube
                   </Typography>
                   <Typography variant="numeric" className="text-xs">
                     {formatBytes(systemStats?.dbSizeBytes ?? 0)} /{" "}
@@ -1774,6 +1775,26 @@ export default function DashboardScreen() {
                 </Typography>
               )}
             </Card>
+
+            {/* Panel de errores (solo visible para administrador) */}
+            {isAdmin && (
+              <Button
+                title="Abrir panel de errores"
+                variant="soft"
+                size="sm"
+                icon={
+                  <MaterialCommunityIcons
+                    name="bug-check-outline"
+                    size={16}
+                    color={colors.primary[600]}
+                  />
+                }
+                onPress={() => {
+                  setShowInfoModal(false);
+                  router.push("/admin/errors");
+                }}
+              />
+            )}
 
             {/* OTA y Cerrar sesión */}
             <View className="flex-row gap-2 pt-1">

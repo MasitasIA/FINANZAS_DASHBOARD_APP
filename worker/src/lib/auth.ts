@@ -1,5 +1,5 @@
 import { sanitizeText } from "./sanitize";
-import type { AuthenticatedUser } from "../types";
+import type { AuthenticatedUser, Env } from "../types";
 
 const GOOGLE_JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
@@ -104,9 +104,26 @@ export async function verifyFirebaseIdToken(
         : "Usuario");
     const displayName = sanitizeText(rawName, 50) || "Usuario";
 
-    return { userId: payload.sub, displayName };
+    const email =
+      typeof payload.email === "string"
+        ? payload.email.trim().toLowerCase()
+        : undefined;
+
+    return { userId: payload.sub, displayName, email };
   } catch {
     return null;
   }
+}
+
+export function isAdminUser(authUser: AuthenticatedUser, env: Env): boolean {
+  const email = authUser.email?.trim().toLowerCase();
+  if (!email) return false;
+  const rawList = (env.ADMIN_EMAILS || "").trim();
+  if (!rawList) return false;
+  const admins = rawList
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return admins.includes(email);
 }
 

@@ -393,7 +393,7 @@ export function PersonalizationModal({
                         color={colors.primary[600]}
                       />
                       <Typography className="text-[10px] font-semibold text-primary-600">
-                        Sincronizado en D1
+                        Sincronizado en tu cuenta
                       </Typography>
                     </View>
                   </View>

@@ -19,6 +19,7 @@ import { getElevation } from "@/theme/tokens";
 import { useThemeStore } from "@/store/theme.store";
 import { ThemeToggle, Typography } from "@/components/ui";
 import { PersonalizationModal } from "@/components/user/PersonalizationModal";
+import { useErrorAdminAccess } from "@/hooks/useErrorLogs";
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
 const SIDEBAR_WIDTH = Math.min(308, Math.round(SCREEN_WIDTH * 0.82));
@@ -60,6 +61,13 @@ const EXTRA_NAV_ITEMS: SidebarItem[] = [
     subtitle: "Activos, pasivos y evolución",
     icon: "chart-areaspline",
     route: "/networth",
+  },
+  {
+    id: "automation",
+    label: "Automatización de movimientos",
+    subtitle: "Lector de notificaciones financieras",
+    icon: "bell-badge-outline",
+    route: "/automation",
   },
   {
     id: "recurring",
@@ -228,6 +236,7 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
 
   const currentUser = auth.currentUser;
   const activeAccentDef = accentPalettes[accent] ?? accentPalettes.crimson;
+  const { isAdmin } = useErrorAdminAccess();
 
   return (
     <View className="flex-1 bg-surface-900" {...panResponder.panHandlers}>
@@ -516,6 +525,44 @@ export function AppSidebarWrapper({ children }: { children: ReactNode }) {
                 </View>
               </Pressable>
             </View>
+
+            {/* Acceso exclusivo de administrador */}
+            {isAdmin && (
+              <View className="gap-1">
+                <Typography variant="label" muted className="px-2.5 mb-0.5">
+                  Administración
+                </Typography>
+                <Pressable
+                  onPress={() => handleNavigate("/admin/errors")}
+                  className="flex-row items-center gap-3 px-2.5 py-2.5 rounded-[14px] bg-danger-500/10 border border-danger-500/20 active:opacity-80"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <View
+                    className="w-9 h-9 rounded-[11px] bg-danger-500/15 items-center justify-center"
+                    style={{ borderCurve: "continuous" }}
+                  >
+                    <MaterialCommunityIcons
+                      name="bug-check-outline"
+                      size={18}
+                      color={colors.danger[500]}
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Typography className="text-[13px] font-semibold text-danger-600">
+                      Panel de errores
+                    </Typography>
+                    <Typography variant="caption" muted className="text-[11px]">
+                      Incidentes de todos los usuarios
+                    </Typography>
+                  </View>
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={16}
+                    color={colors.danger[500]}
+                  />
+                </Pressable>
+              </View>
+            )}
 
             {/* Vistas Principales */}
             <View className="gap-0.5">

@@ -28,6 +28,7 @@ import { handleInstallments } from "./routes/installments";
 import { handleStatements } from "./routes/statements";
 import { handleBudgets } from "./routes/budgets";
 import { handleNetWorth } from "./routes/net-worth";
+import { handleErrorLogs } from "./routes/error-logs";
 
 export type { Env };
 
@@ -156,6 +157,10 @@ export default {
 
       if (path === "/net-worth" || path.startsWith("/net-worth/")) {
         return await handleNetWorth(request, env, url, authUser);
+      }
+
+      if (path === "/error-logs" || path.startsWith("/error-logs/")) {
+        return await handleErrorLogs(request, env, url, authUser);
       }
 
       return error("Ruta no encontrada", 404);

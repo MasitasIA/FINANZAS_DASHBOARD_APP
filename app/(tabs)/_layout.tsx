@@ -254,6 +254,22 @@ export default function TabLayout() {
             ),
           }}
         />
+        <Tabs.Screen
+          name="automation"
+          options={{
+            title: "Automatización",
+            tabBarItemStyle: { display: "none" },
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon
+                name="bell-badge-outline"
+                activeName="bell-badge"
+                focused={focused}
+                color={color as string}
+                activeBg={activePillBg}
+              />
+            ),
+          }}
+        />
       </Tabs>
     </AppSidebarWrapper>
   );
